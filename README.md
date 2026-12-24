@@ -1,5 +1,7 @@
 # SecDocs RAG
 
+[![CI](https://github.com/GabrielHolanda18/secdocs-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/GabrielHolanda18/secdocs-rag/actions/workflows/ci.yml)
+
 Assistente auditável de políticas e playbooks de segurança da informação construído em Python com **busca híbrida (BM25 + vetores)**, **guardrails contra prompt injection**, **recusa segura por limiar de confiança**, **citações verificáveis** e **bateria automatizada de avaliação (evals)**.
 
 > **Nota:** Este projeto **não treina nem faz fine-tuning de LLM**. Ele usa **RAG** (indexação + busca local) sobre `10` documentos Markdown criados do zero para a empresa fictícia *AuroraTech*, garantindo demonstração pública segura sem dados reais ou confidenciais.
@@ -25,6 +27,19 @@ flowchart LR
 - **LLM plugável com foco em privacidade:** configurado para rodar localmente via **Ollama** (`llama3.2:3b`), com fallback automático para **modo extrativo determinístico** (zero custo e zero alucinação) quando o Ollama não estiver ativo (`src/llm.py`).
 - **Auditoria segura (LGPD-friendly):** registra decisões, fontes citadas, latência e HMAC-SHA256 da pergunta (chave em `AUDIT_HMAC_KEY`) em `data/logs/audit.jsonl`, sem salvar texto sensível puro, além de eventos de upload e reindexação (`src/audit.py`).
 - **API e Interface:** FastAPI (`/health`, `/ingest`, `/ask`) + Streamlit (`src/app.py`).
+
+## Segurança e endurecimento (Hardening)
+
+As principais defesas aplicadas ao pipeline de ingestão, busca, resposta, auditoria e execução:
+
+- **Isolamento de uploads (`trust_level`):** arquivos enviados no Streamlit vão para `data/uploads/` (`trust_level: user_upload`), separados das políticas oficiais em `data/docs/` (`trust_level: official`), sem sobrescrever arquivos existentes e ignorando *symlinks*.
+- **Validação em memória antes de gravar:** limite de `10 MB` por arquivo, PDFs de até `200` páginas e `500 mil` caracteres extraídos, checagem de assinatura/texto extraível e allowlist de nomes (`[A-Za-z0-9][A-Za-z0-9._-]{0,120}`).
+- **Guardrails contra *prompt injection*:** remoção de caracteres Unicode invisíveis (categoria `Cf`), padrões ampliados de bloqueio na entrada, inspeção dos trechos recuperados e pisos absolutos de evidência (`MIN_BM25_SCORE` e `MIN_VECTOR_SCORE`).
+- **Renderização segura:** respostas no Streamlit são exibidas com `st.text`, evitando interpretação de links ou imagens Markdown externos.
+- **Auditoria com HMAC-SHA256:** perguntas são registradas apenas como HMAC-SHA256 (`AUDIT_HMAC_KEY`), acompanhadas de eventos de upload e reindexação em `data/logs/audit.jsonl`.
+- **API e container mais restritos:** `POST /ingest` não expõe o caminho absoluto do índice (`index_path`), o `docker-compose.yml` publica portas apenas em `127.0.0.1` e o `Dockerfile` executa como usuário não-root.
+
+> **Escopo de uso:** este projeto é voltado para uso local e demonstração de portfólio. A API FastAPI e o Streamlit não incluem autenticação nem *rate limiting* por padrão; evite expor as portas diretamente na internet sem um proxy com controle de acesso.
 
 ## Resultados da avaliação automatizada (`evals/eval_rag.py`)
 
@@ -86,6 +101,24 @@ python -m src.ingest
 python -m evals.eval_rag
 python -m pytest -v
 ```
+A suíte atual conta com **40 testes automatizados** (`pytest`) e **20 casos de avaliação** (`evals/eval_rag.py`).
+
+### Principais variáveis de ambiente (`.env`)
+
+| Variável | Padrão | Descrição |
+| :--- | :--- | :--- |
+| `LLM_PROVIDER` | `ollama` | `ollama` (generativo local) ou `extractive` (determinístico, sem LLM). |
+| `EMBEDDING_PROVIDER` | `tfidf` | `tfidf` (local leve) ou `ollama` (embeddings via `nomic-embed-text`). |
+| `MIN_CONFIDENCE_SCORE` | `0.20` | Limiar mínimo combinado para aceitar responder. |
+| `MIN_BM25_SCORE` | `4.0` | Piso absoluto mínimo no ranking lexical BM25. |
+| `MIN_VECTOR_SCORE` | `0.18` | Piso absoluto mínimo na similaridade vetorial. |
+| `MAX_QUESTION_CHARS` | `500` | Limite máximo de caracteres por pergunta. |
+| `AUDIT_HMAC_KEY` | *(vazia em dev)* | Segredo para assinar hashes HMAC-SHA256 no `audit.jsonl` (se vazia, usa chave aleatória por processo). |
+
+Para gerar uma `AUDIT_HMAC_KEY` local:
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"
+```
 
 ### 4. Subir API e Interface
 ```bash
@@ -114,7 +147,7 @@ secdocs-rag/
 │   ├── audit.py        # Log JSONL com HMAC-SHA256 e eventos de upload/reindexacao
 │   ├── config.py       # Configuração via variáveis de ambiente
 │   ├── guardrails.py   # Filtro de prompt injection e gate de evidência
-│   ├── ingest.py       # Chunking por seção Markdown e indexação
+│   ├── ingest.py       # Ingestão de .md, .txt e .pdf, validação e indexação atômica
 │   ├── llm.py          # Integração Ollama + modo extrativo determinístico
 │   ├── pipeline.py     # Orquestrador ponta a ponta SecDocsRAG
 │   ├── retriever.py    # Busca híbrida (BM25 + vetores + RRF + reranking)
@@ -130,4 +163,4 @@ secdocs-rag/
 - [ ] Adicionar backend vetorial opcional com **ChromaDB** ou **Qdrant**.
 - [ ] Incluir reranker cross-encoder local opcional e testes de latência p95.
 - [ ] Expandir o dataset de avaliação para 50+ perguntas com sinônimos difíceis.
-- [ ] Publicar GitHub Actions rodando `pytest` e `evals/eval_rag.py` a cada pull request.
+- [x] Publicar GitHub Actions rodando `pytest` e `evals/eval_rag.py` a cada pull request.
