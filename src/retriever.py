@@ -22,6 +22,7 @@ class RetrievedChunk:
     score: float
     bm25_score: float
     vector_score: float
+    trust_level: str = "unknown"
 
 
 class HybridRetriever:
@@ -155,6 +156,7 @@ class HybridRetriever:
                     score=round(combined, 4),
                     bm25_score=round(bm25[idx], 4),
                     vector_score=round(vec[idx], 4),
+                    trust_level=str(chunk.get("trust_level", "unknown")),
                 )
             )
 

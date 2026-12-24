@@ -22,7 +22,13 @@ TOKEN_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)?")
 
 def normalize_text(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text.lower())
-    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    # Remove acentos e caracteres de controle de formato (categoria Cf, como
+    # zero-width space, marcas bidi e soft hyphen) usados para ofuscar padroes.
+    return "".join(
+        ch
+        for ch in decomposed
+        if not unicodedata.combining(ch) and unicodedata.category(ch) != "Cf"
+    )
 
 
 def _light_stem_pt(token: str) -> str:
