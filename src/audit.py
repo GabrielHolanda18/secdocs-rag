@@ -89,6 +89,26 @@ def write_upload_event(
     _append_record(log_path, record)
 
 
+def write_delete_event(
+    log_path: Path,
+    *,
+    filename: str,
+    deleted: bool,
+    reason: str | None = None,
+    trust_level: str = "user_upload",
+) -> None:
+    """Registra remocao de upload sem gravar o nome em claro."""
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "event": "delete",
+        "filename_hash": hash_filename(filename or ""),
+        "decision": "deleted" if deleted else "rejected",
+        "reason": reason,
+        "trust_level": trust_level,
+    }
+    _append_record(log_path, record)
+
+
 def write_reindex_event(
     log_path: Path,
     *,

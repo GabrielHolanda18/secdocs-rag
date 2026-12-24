@@ -2,13 +2,21 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
 from src.config import Settings, get_settings
 from src.ingest import build_index, fetch_ollama_embedding
-from src.text_utils import dense_cosine, sparse_cosine, tokenize, tfidf_vector
+from src.text_utils import dense_cosine, normalize_text, sparse_cosine, tokenize, tfidf_vector
+
+_CONCEPTUAL_QUERY_RE = re.compile(
+    r"\b(?:o\s+que\s+e|oque\s+e|o\s+que\s+sao|defina|definicao|conceito|significa|explique)\b"
+)
+_DEFINITION_TEXT_RE = re.compile(
+    r"\b(?:e\s+definid[oa]\s+como|define-se|definicao|consiste\s+em|refere-se|corresponde\s+a|trata-se\s+de|significa)\b"
+)
 
 
 @dataclass(frozen=True)
@@ -120,7 +128,8 @@ class HybridRetriever:
 
         rrf_k = 60.0
         q_set = set(query_tokens)
-        scored: list[RetrievedChunk] = []
+        is_conceptual = bool(_CONCEPTUAL_QUERY_RE.search(normalize_text(query)))
+        scored_with_rank: list[tuple[float, RetrievedChunk]] = []
 
         for idx, chunk in enumerate(chunks):
             rrf = (1.0 / (rrf_k + bm25_rank[idx])) + (1.0 / (rrf_k + vec_rank[idx]))
@@ -131,6 +140,19 @@ class HybridRetriever:
             header_tokens = set(tokenize(f"{chunk['title']} {chunk['section']}"))
             header_overlap = (len(q_set & header_tokens) / len(q_set)) if q_set else 0.0
             term_coverage = (len(q_set & set(chunk["tokens"])) / len(q_set)) if q_set else 0.0
+            trust_level = str(chunk.get("trust_level", "unknown"))
+            # Bonus de definicao atua apenas na ordenacao (nao infla o score exibido nem o gate)
+            # e nao permite que user_upload ultrapasse politicas oficiais so por heuristica.
+            def_bonus = (
+                0.15
+                if (
+                    is_conceptual
+                    and term_coverage > 0
+                    and trust_level == "official"
+                    and _DEFINITION_TEXT_RE.search(normalize_text(chunk["text"]))
+                )
+                else 0.0
+            )
 
             # Score calibrado entre 0 e 1 para o gate de evidencia minima.
             combined = (
@@ -145,20 +167,23 @@ class HybridRetriever:
             if bm25[idx] == 0.0 and vec[idx] <= 0.01:
                 continue
 
-            scored.append(
-                RetrievedChunk(
-                    chunk_id=chunk["chunk_id"],
-                    doc_id=chunk["doc_id"],
-                    source=chunk["source"],
-                    title=chunk["title"],
-                    section=chunk["section"],
-                    text=chunk["text"],
-                    score=round(combined, 4),
-                    bm25_score=round(bm25[idx], 4),
-                    vector_score=round(vec[idx], 4),
-                    trust_level=str(chunk.get("trust_level", "unknown")),
+            scored_with_rank.append(
+                (
+                    combined + def_bonus,
+                    RetrievedChunk(
+                        chunk_id=chunk["chunk_id"],
+                        doc_id=chunk["doc_id"],
+                        source=chunk["source"],
+                        title=chunk["title"],
+                        section=chunk["section"],
+                        text=chunk["text"],
+                        score=round(combined, 4),
+                        bm25_score=round(bm25[idx], 4),
+                        vector_score=round(vec[idx], 4),
+                        trust_level=trust_level,
+                    ),
                 )
             )
 
-        scored.sort(key=lambda item: item.score, reverse=True)
-        return scored[:k]
+        scored_with_rank.sort(key=lambda item: item[0], reverse=True)
+        return [item[1] for item in scored_with_rank[:k]]

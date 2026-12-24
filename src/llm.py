@@ -1,12 +1,30 @@
 from __future__ import annotations
 
 import re
+import time
 
 import httpx
 
 from src.config import Settings
 from src.retriever import RetrievedChunk
-from src.text_utils import tokenize
+from src.text_utils import normalize_text, tokenize
+
+_OLLAMA_UNAVAILABLE_UNTIL: dict[str, float] = {}
+_OLLAMA_COOLDOWN_S = 60.0
+_OLLAMA_CONNECT_TIMEOUT_S = 0.5
+
+_LIST_PREFIX_RE = re.compile(r"^\s*(?:[-*•]+|\d+[.)])\s+")
+_CONCEPTUAL_QUERY_RE = re.compile(
+    r"\b(?:o\s+que\s+e|oque\s+e|o\s+que\s+sao|defina|definicao|conceito|significa|explique)\b"
+)
+_DEFINITION_LINE_RE = re.compile(
+    r"\b(?:e\s+definid[oa]\s+como|e\s+um|e\s+uma|sao\s+elementos|define-se|definicao|consiste\s+em|refere-se|corresponde\s+a|trata-se|significa)\b"
+)
+
+
+def reset_ollama_cooldown() -> None:
+    """Limpa o cache de indisponibilidade do Ollama (util em testes)."""
+    _OLLAMA_UNAVAILABLE_UNTIL.clear()
 
 SYSTEM_PROMPT = (
     "Voce e o SecDocs RAG, um assistente de seguranca da informacao. "
@@ -30,22 +48,73 @@ def _format_context(chunks: list[RetrievedChunk]) -> str:
     return "\n\n".join(blocks)
 
 
+def _extract_candidate_units(text: str) -> list[str]:
+    """Agrupa linhas quebradas de PDF em unidades mais completas sem cortar frases."""
+    units: list[str] = []
+    buffer: list[str] = []
+
+    def flush() -> None:
+        if buffer:
+            joined = " ".join(buffer).strip()
+            joined = re.sub(r"\s{2,}", " ", joined)
+            if len(joined) >= 20:
+                units.append(joined)
+            buffer.clear()
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            flush()
+            continue
+        if line.startswith("|"):
+            flush()
+            # Ignora separadores de tabela Markdown (ex.: | --- | --- |).
+            if not re.fullmatch(r"[\|\s:\-]+", line) and len(line) >= 20:
+                units.append(line)
+            continue
+        is_new_item = bool(_LIST_PREFIX_RE.match(line))
+        if is_new_item:
+            flush()
+            line = _LIST_PREFIX_RE.sub("", line).strip()
+            if line:
+                buffer.append(line)
+            continue
+        if buffer:
+            prev = buffer[-1]
+            # Continua juntando quando a linha anterior nao terminou uma frase.
+            if prev.endswith((".", "!", "?", ";", ":")):
+                flush()
+                buffer.append(line)
+            else:
+                buffer.append(line)
+        else:
+            buffer.append(line)
+    flush()
+    return units
+
+
 def _extractive_answer(question: str, chunks: list[RetrievedChunk], max_lines: int = 5) -> str:
-    """Modo local sem alucinacao: extrai as frases mais relevantes com citacao exata."""
+    """Modo local sem alucinacao: extrai as frases/paragrafos mais relevantes com citacao exata."""
+    q_norm = normalize_text(question)
+    is_conceptual = bool(_CONCEPTUAL_QUERY_RE.search(q_norm))
     q_tokens = set(tokenize(question))
     candidates: list[tuple[float, str, str]] = []
 
+    top_score = chunks[0].score if chunks else 0.0
     for rank, ch in enumerate(chunks):
-        for raw_line in ch.text.splitlines():
-            line = raw_line.strip().lstrip("-* ").strip()
-            if len(line) < 20:
-                continue
+        near_top = rank == 0 or (top_score > 0 and ch.score >= top_score * 0.85)
+        for line in _extract_candidate_units(ch.text):
             line_tokens = set(tokenize(line))
             overlap = len(q_tokens & line_tokens)
-            # Bonus por relevancia do chunk, presenca de numeros (SLAs/prazos) e top-1.
-            num_bonus = 0.25 if re.search(r"\d", line) else 0.0
-            rank_bonus = 1.2 if rank == 0 else (0.4 / (rank + 1))
-            score = overlap + rank_bonus + num_bonus
+            # So premia numeros dentro do corpo (SLAs, prazos, tamanhos), nao prefixos de lista (1., 2.).
+            num_bonus = 0.15 if (not is_conceptual and re.search(r"\d", line)) else 0.0
+            def_bonus = (
+                1.0
+                if (is_conceptual and near_top and overlap > 0 and _DEFINITION_LINE_RE.search(normalize_text(line)))
+                else 0.0
+            )
+            rank_bonus = 1.6 if rank == 0 else (0.3 / (rank + 1))
+            score = overlap + rank_bonus + num_bonus + def_bonus
             if overlap > 0 or rank == 0:
                 candidates.append((score, line, ch.source))
 
@@ -74,6 +143,11 @@ def generate_answer(
 ) -> tuple[str, str]:
     """Retorna (resposta, provedor_efetivamente_usado)."""
     if settings.llm_provider == "ollama":
+        base_url = settings.ollama_base_url.rstrip("/")
+        now = time.monotonic()
+        if _OLLAMA_UNAVAILABLE_UNTIL.get(base_url, 0.0) > now:
+            return _extractive_answer(question, chunks), "extractive_fallback"
+
         context = _format_context(chunks)
         payload = {
             "model": settings.ollama_model,
@@ -87,17 +161,27 @@ def generate_answer(
                 },
             ],
         }
+        timeout = httpx.Timeout(
+            connect=_OLLAMA_CONNECT_TIMEOUT_S,
+            read=settings.request_timeout_s,
+            write=5.0,
+            pool=1.0,
+        )
         try:
             response = httpx.post(
-                f"{settings.ollama_base_url}/api/chat",
+                f"{base_url}/api/chat",
                 json=payload,
-                timeout=settings.request_timeout_s,
+                timeout=timeout,
             )
             response.raise_for_status()
             data = response.json()
             content = data.get("message", {}).get("content", "").strip()
             if content:
+                _OLLAMA_UNAVAILABLE_UNTIL.pop(base_url, None)
                 return content, f"ollama:{settings.ollama_model}"
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            _OLLAMA_UNAVAILABLE_UNTIL[base_url] = time.monotonic() + _OLLAMA_COOLDOWN_S
+            return _extractive_answer(question, chunks), "extractive_fallback"
         except Exception:
             # Fallback automatico para garantir execucao sem dependencia externa ativa.
             return _extractive_answer(question, chunks), "extractive_fallback"
