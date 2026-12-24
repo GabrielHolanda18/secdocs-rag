@@ -56,7 +56,7 @@ O `src/ingest.py` lê e divide em seções (`33` trechos) os `10` documentos fic
 | `10_controles_iso27001_resumo.md` | Resumo de Controles ISO/IEC 27001:2022 (Referência Rápida) |
 
 - **Formatos suportados:** `.md` (fatiado por títulos `#`, `##`, `###`), `.txt` (fatiado com sobreposição) e `.pdf` (extraído por página via `pypdf`, citando `Pagina N`).
-- **Como usar seus próprios arquivos:** envie direto pela opção **Enviar documentos** na barra lateral do Streamlit (botão **Salvar e indexar**) ou coloque os arquivos em `data/docs/` e rode `python -m src.ingest`.
+- **Como usar seus próprios arquivos:** envie direto pela opção **Enviar documentos** na barra lateral do Streamlit (botão **Salvar e indexar**) ou coloque os arquivos em `data/docs/` e rode `python -m src.ingest`. Uploads são validados antes da gravação (até 10 MB, PDFs de até 200 páginas e com texto extraível), não sobrescrevem arquivos existentes e arquivos inválidos em `data/docs/` são ignorados na indexação.
 
 ## Como executar localmente
 

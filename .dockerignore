@@ -1,0 +1,17 @@
+.git
+.gitignore
+.venv
+venv
+.env
+.env.*
+!.env.example
+__pycache__
+*.py[cod]
+.pytest_cache
+data/index
+data/logs
+*.log
+*.pem
+*.key
+*.p12
+*.pfx
