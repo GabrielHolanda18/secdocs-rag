@@ -9,11 +9,12 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from src.audit import write_reindex_event, write_upload_event
 from src.config import get_settings
 from src.ingest import (
     DocumentValidationError,
-    SUPPORTED_EXTENSIONS,
     build_index,
+    is_valid_upload_name,
     save_uploaded_document,
 )
 from src.pipeline import SecDocsRAG
@@ -41,8 +42,16 @@ with st.sidebar:
         try:
             stats = build_index(cfg)
         except (DocumentValidationError, OSError) as exc:
+            write_reindex_event(cfg.audit_log_path, success=False, reason=str(exc))
             st.error(f"Nao foi possivel reindexar: {exc}")
         else:
+            write_reindex_event(
+                cfg.audit_log_path,
+                success=True,
+                doc_count=stats["doc_count"],
+                chunk_count=stats["chunk_count"],
+                skipped_count=len(stats.get("skipped_files", [])),
+            )
             rag.reload_index()
             skipped = stats.get("skipped_files", [])
             st.success(f"{stats['doc_count']} docs ({stats['chunk_count']} trechos) indexados.")
@@ -52,7 +61,7 @@ with st.sidebar:
     st.divider()
     st.subheader("Enviar documentos")
     uploaded_files = st.file_uploader(
-        "Adicione arquivos .md, .txt ou .pdf (ate 10 MB cada)",
+        "Adicione arquivos .md, .txt ou .pdf (ate 10 MB cada; salvos em area separada de uploads)",
         type=["md", "txt", "pdf"],
         accept_multiple_files=True,
     )
@@ -60,12 +69,27 @@ with st.sidebar:
         saved: list[str] = []
         errors: list[str] = []
         for uploaded in uploaded_files:
-            safe_name = Path(uploaded.name).name
-            if Path(safe_name).suffix.lower() not in SUPPORTED_EXTENSIONS:
-                errors.append(f"{safe_name or 'arquivo'}: extensao nao suportada.")
+            raw_name = uploaded.name or ""
+            safe_name = Path(raw_name).name
+            data = uploaded.getvalue()
+            if not is_valid_upload_name(safe_name):
+                write_upload_event(
+                    cfg.audit_log_path,
+                    filename=raw_name,
+                    accepted=False,
+                    reason="Nome de arquivo invalido.",
+                    size_bytes=len(data),
+                )
+                errors.append(f"{safe_name or 'arquivo'}: nome de arquivo invalido.")
                 continue
             try:
-                save_uploaded_document(cfg.docs_dir, safe_name, uploaded.getvalue())
+                save_uploaded_document(
+                    cfg.uploads_dir,
+                    safe_name,
+                    data,
+                    reserved_dir=cfg.docs_dir,
+                    audit_log_path=cfg.audit_log_path,
+                )
             except (DocumentValidationError, OSError) as exc:
                 errors.append(f"{safe_name}: {exc}")
                 continue
@@ -75,12 +99,20 @@ with st.sidebar:
             try:
                 stats = build_index(cfg)
             except (DocumentValidationError, OSError) as exc:
-                st.error(f"Arquivo(s) salvo(s), mas a indexacao falhou: {exc}")
+                write_reindex_event(cfg.audit_log_path, success=False, reason=str(exc))
+                st.error(f"Arquivo(s) salvo(s) em uploads, mas a indexacao falhou: {exc}")
             else:
+                write_reindex_event(
+                    cfg.audit_log_path,
+                    success=True,
+                    doc_count=stats["doc_count"],
+                    chunk_count=stats["chunk_count"],
+                    skipped_count=len(stats.get("skipped_files", [])),
+                )
                 rag.reload_index()
                 st.success(
-                    f"{len(saved)} arquivo(s) salvo(s). Total indexado: "
-                    f"{stats['doc_count']} docs ({stats['chunk_count']} trechos)."
+                    f"{len(saved)} arquivo(s) salvo(s) em uploads (fora das politicas oficiais). "
+                    f"Total indexado: {stats['doc_count']} docs ({stats['chunk_count']} trechos)."
                 )
                 for item in stats.get("skipped_files", []):
                     st.warning(f"{item['source']} ignorado: {item['reason']}")
@@ -121,9 +153,12 @@ if st.button("Consultar", type="primary") or (question and st.session_state.get(
         st.warning(f"**Recusa segura ({res.refusal_reason}):** {res.answer}")
     else:
         st.markdown("### Resposta")
-        st.markdown(res.answer)
+        # Texto puro: evita renderizar HTML, links ou imagens Markdown vindos de documentos.
+        st.text(res.answer)
 
         st.markdown("### Fontes citadas")
         for idx, c in enumerate(res.citations, start=1):
-            with st.expander(f"[{idx}] {c.source} | {c.section} (score: {c.score:.2f})"):
-                st.write(c.excerpt)
+            with st.expander(
+                f"[{idx}] {c.source} | confianca: {c.trust_level} | {c.section} (score: {c.score:.2f})"
+            ):
+                st.text(c.excerpt)

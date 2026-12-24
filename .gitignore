@@ -12,6 +12,7 @@ venv/
 *.pfx
 .pytest_cache/
 data/index/
+data/uploads/
 data/logs/
 *.log
 .DS_Store

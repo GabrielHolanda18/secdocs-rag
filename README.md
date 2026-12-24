@@ -23,7 +23,7 @@ flowchart LR
 - **Busca híbrida com Reciprocal Rank Fusion (RRF):** combina ranking lexical (**BM25** com normalização leve de português) e similaridade vetorial (embeddings via Ollama ou TF-IDF local sem dependências pesadas) (`src/retriever.py`).
 - **Guardrails de entrada e saída:** bloqueia tentativas de *prompt injection* e recusa perguntas fora do escopo quando a evidência fica abaixo do `MIN_CONFIDENCE_SCORE` (`src/guardrails.py`).
 - **LLM plugável com foco em privacidade:** configurado para rodar localmente via **Ollama** (`llama3.2:3b`), com fallback automático para **modo extrativo determinístico** (zero custo e zero alucinação) quando o Ollama não estiver ativo (`src/llm.py`).
-- **Auditoria segura (LGPD-friendly):** registra decisões, fontes citadas, latência e hash SHA-256 da pergunta em `data/logs/audit.jsonl`, sem salvar texto sensível puro (`src/audit.py`).
+- **Auditoria segura (LGPD-friendly):** registra decisões, fontes citadas, latência e HMAC-SHA256 da pergunta (chave em `AUDIT_HMAC_KEY`) em `data/logs/audit.jsonl`, sem salvar texto sensível puro, além de eventos de upload e reindexação (`src/audit.py`).
 - **API e Interface:** FastAPI (`/health`, `/ingest`, `/ask`) + Streamlit (`src/app.py`).
 
 ## Resultados da avaliação automatizada (`evals/eval_rag.py`)
@@ -56,7 +56,7 @@ O `src/ingest.py` lê e divide em seções (`33` trechos) os `10` documentos fic
 | `10_controles_iso27001_resumo.md` | Resumo de Controles ISO/IEC 27001:2022 (Referência Rápida) |
 
 - **Formatos suportados:** `.md` (fatiado por títulos `#`, `##`, `###`), `.txt` (fatiado com sobreposição) e `.pdf` (extraído por página via `pypdf`, citando `Pagina N`).
-- **Como usar seus próprios arquivos:** envie direto pela opção **Enviar documentos** na barra lateral do Streamlit (botão **Salvar e indexar**) ou coloque os arquivos em `data/docs/` e rode `python -m src.ingest`. Uploads são validados antes da gravação (até 10 MB, PDFs de até 200 páginas e com texto extraível), não sobrescrevem arquivos existentes e arquivos inválidos em `data/docs/` são ignorados na indexação.
+- **Como usar seus próprios arquivos:** envie pela opção **Enviar documentos** na barra lateral do Streamlit (botão **Salvar e indexar**). Uploads vão para `data/uploads/` (separados das políticas oficiais em `data/docs/`), são validados antes da gravação (até 10 MB, PDFs de até 200 páginas e 500 mil caracteres extraídos, com texto extraível), não sobrescrevem arquivos existentes nem documentos oficiais e entram no índice com `trust_level: user_upload` (os oficiais usam `trust_level: official`). Nomes de upload seguem a allowlist `[A-Za-z0-9][A-Za-z0-9._-]{0,120}`. Também é possível colocar arquivos oficiais em `data/docs/` e rodar `python -m src.ingest`; arquivos inválidos são ignorados na indexação.
 
 ## Como executar localmente
 
@@ -106,11 +106,12 @@ docker compose up --build
 ```text
 secdocs-rag/
 ├── data/docs/          # 10 políticas e playbooks fictícios em Markdown
+├── data/uploads/       # Uploads de usuário (fora do Git; trust_level user_upload)
 ├── evals/              # Dataset com 20 perguntas e script de avaliação
 ├── src/
 │   ├── api.py          # API FastAPI (/health, /ingest, /ask)
 │   ├── app.py          # Interface interativa em Streamlit
-│   ├── audit.py        # Log JSONL com hash SHA-256 da pergunta
+│   ├── audit.py        # Log JSONL com HMAC-SHA256 e eventos de upload/reindexacao
 │   ├── config.py       # Configuração via variáveis de ambiente
 │   ├── guardrails.py   # Filtro de prompt injection e gate de evidência
 │   ├── ingest.py       # Chunking por seção Markdown e indexação

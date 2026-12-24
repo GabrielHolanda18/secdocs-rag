@@ -6,7 +6,7 @@ from typing import Any
 
 from src.audit import write_audit_event
 from src.config import Settings, get_settings
-from src.guardrails import check_evidence_gate, check_input_guardrails
+from src.guardrails import check_context_guardrails, check_evidence_gate, check_input_guardrails
 from src.llm import generate_answer
 from src.retriever import HybridRetriever
 
@@ -20,6 +20,7 @@ class Citation:
     section: str
     score: float
     excerpt: str
+    trust_level: str = "unknown"
 
 
 @dataclass(frozen=True)
@@ -73,9 +74,41 @@ class SecDocsRAG:
             )
 
         chunks = self.retriever.search(question, top_k=top_k)
-        top_score = chunks[0].score if chunks else 0.0
+        top = chunks[0] if chunks else None
+        top_score = top.score if top else 0.0
 
-        evidence_check = check_evidence_gate(top_score, self.settings.min_confidence_score)
+        context_check = check_context_guardrails(chunks)
+        if not context_check.allowed:
+            latency_ms = (time.perf_counter() - start) * 1000.0
+            if self.write_audit:
+                write_audit_event(
+                    self.settings.audit_log_path,
+                    question=question,
+                    decision="blocked",
+                    rule=context_check.rule,
+                    confidence=top_score,
+                    sources=[c.source for c in chunks[:2]],
+                    provider_used="guardrail",
+                    latency_ms=latency_ms,
+                )
+            return AskResponse(
+                answer=context_check.reason or "Contexto bloqueado pelo guardrail de seguranca.",
+                refused=True,
+                refusal_reason=context_check.rule,
+                confidence=round(top_score, 4),
+                provider_used="guardrail",
+                latency_ms=round(latency_ms, 2),
+                citations=[],
+            )
+
+        evidence_check = check_evidence_gate(
+            top_score,
+            self.settings.min_confidence_score,
+            bm25_score=top.bm25_score if top else None,
+            vector_score=top.vector_score if top else None,
+            min_bm25=self.settings.min_bm25_score,
+            min_vector=self.settings.min_vector_score,
+        )
         if not evidence_check.allowed:
             latency_ms = (time.perf_counter() - start) * 1000.0
             if self.write_audit:
@@ -109,6 +142,7 @@ class SecDocsRAG:
                 section=c.section,
                 score=c.score,
                 excerpt=c.text[:280].strip() + ("..." if len(c.text) > 280 else ""),
+                trust_level=c.trust_level,
             )
             for c in chunks
         ]

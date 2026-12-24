@@ -9,6 +9,7 @@ __pycache__
 *.py[cod]
 .pytest_cache
 data/index
+data/uploads
 data/logs
 *.log
 *.pem

@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
 
+from src.audit import write_reindex_event
 from src.config import get_settings
 from src.ingest import build_index
 from src.pipeline import SecDocsRAG
@@ -35,9 +36,33 @@ def health() -> dict:
 
 @app.post("/ingest")
 def ingest() -> dict:
-    stats = build_index(get_settings())
+    cfg = get_settings()
+    try:
+        stats = build_index(cfg)
+    except Exception as exc:
+        write_reindex_event(
+            cfg.audit_log_path,
+            success=False,
+            reason=f"{type(exc).__name__}: {exc}",
+        )
+        raise
+    write_reindex_event(
+        cfg.audit_log_path,
+        success=True,
+        doc_count=stats["doc_count"],
+        chunk_count=stats["chunk_count"],
+        skipped_count=len(stats.get("skipped_files", [])),
+    )
     rag.reload_index()
-    return {"status": "indexed", **stats}
+    return {
+        "status": "indexed",
+        "embedding_provider": stats["embedding_provider"],
+        "doc_count": stats["doc_count"],
+        "chunk_count": stats["chunk_count"],
+        "official_doc_count": stats["official_doc_count"],
+        "user_upload_doc_count": stats["user_upload_doc_count"],
+        "skipped_files": stats.get("skipped_files", []),
+    }
 
 
 @app.post("/ask")
