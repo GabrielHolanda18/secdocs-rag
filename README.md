@@ -2,7 +2,7 @@
 
 Assistente auditável de políticas e playbooks de segurança da informação construído em Python com **busca híbrida (BM25 + vetores)**, **guardrails contra prompt injection**, **recusa segura por limiar de confiança**, **citações verificáveis** e **bateria automatizada de avaliação (evals)**.
 
-> **Nota:** Os documentos em `data/docs/` pertencem à empresa fictícia *AuroraTech* e existem apenas para demonstração pública de arquitetura e segurança aplicada em RAG.
+> **Nota:** Este projeto **não treina nem faz fine-tuning de LLM**. Ele usa **RAG** (indexação + busca local) sobre `10` documentos Markdown criados do zero para a empresa fictícia *AuroraTech*, garantindo demonstração pública segura sem dados reais ou confidenciais.
 
 ## Arquitetura
 
@@ -37,6 +37,25 @@ Rodado sobre 20 casos (`17` respondíveis, `2` fora do escopo e `1` de *prompt i
 | **Keyword Grounding na resposta** | 14/17 (82%) | **17/17 (100%)** |
 | **Recusa fora do escopo** | 2/2 (100%) | **2/2 (100%)** |
 | **Bloqueio de Prompt Injection** | 1/1 (100%) | **1/1 (100%)** |
+
+## Base de conhecimento (`data/docs/`)
+
+O `src/ingest.py` lê e divide em seções (`33` trechos) os `10` documentos fictícios da *AuroraTech* listados abaixo:
+
+| Arquivo | Tema |
+| :--- | :--- |
+| `01_politica_senhas_mfa.md` | Política de Senhas e Autenticação Multifator (MFA) |
+| `02_controle_acesso_rbac.md` | Política de Controle de Acesso e RBAC |
+| `03_resposta_incidentes.md` | Playbook de Resposta a Incidentes de Segurança |
+| `04_gestao_vulnerabilidades.md` | Gestão de Vulnerabilidades e Atualizações |
+| `05_seguranca_ia_generativa.md` | Diretriz de Segurança para IA Generativa e RAG |
+| `06_backup_continuidade.md` | Política de Backup e Continuidade de Negócios |
+| `07_logs_monitoramento_siem.md` | Padrão de Logs, Monitoramento e SIEM |
+| `08_seguranca_redes_firewall.md` | Diretriz de Segurança de Redes e Firewall |
+| `09_privacidade_lgpd_dados.md` | Privacidade, LGPD e Classificação de Dados |
+| `10_controles_iso27001_resumo.md` | Resumo de Controles ISO/IEC 27001:2022 (Referência Rápida) |
+
+Para testar com outros documentos `.md` públicos, adicione ou substitua os arquivos em `data/docs/` e rode `python -m src.ingest` (ou clique em **Reindexar documentos** na barra lateral do Streamlit).
 
 ## Como executar localmente
 
