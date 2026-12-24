@@ -1,0 +1,27 @@
+services:
+  api:
+    build: .
+    container_name: secdocs-rag-api
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env.example
+    environment:
+      - LLM_PROVIDER=${LLM_PROVIDER:-extractive}
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-tfidf}
+    volumes:
+      - ./data:/app/data
+
+  ui:
+    build: .
+    container_name: secdocs-rag-ui
+    command: ["streamlit", "run", "src/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+    ports:
+      - "8501:8501"
+    env_file:
+      - .env.example
+    environment:
+      - LLM_PROVIDER=${LLM_PROVIDER:-extractive}
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-tfidf}
+    depends_on:
+      - api

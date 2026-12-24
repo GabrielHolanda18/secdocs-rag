@@ -1,0 +1,112 @@
+# SecDocs RAG
+
+Assistente auditável de políticas e playbooks de segurança da informação construído em Python com **busca híbrida (BM25 + vetores)**, **guardrails contra prompt injection**, **recusa segura por limiar de confiança**, **citações verificáveis** e **bateria automatizada de avaliação (evals)**.
+
+> **Nota:** Os documentos em `data/docs/` pertencem à empresa fictícia *AuroraTech* e existem apenas para demonstração pública de arquitetura e segurança aplicada em RAG.
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    U["Usuário / API"] --> G["Guardrail de entrada"]
+    G --> H["Busca híbrida (BM25 + Vetores / RRF)"]
+    H --> R["Reranker leve (título + cobertura)"]
+    R --> C{"Score >= limiar?"}
+    C -- "Não" --> B["Recusa segura + auditoria"]
+    C -- "Sim" --> L["Ollama local (ou modo extrativo)"]
+    L --> O["Resposta + citações exatas + log JSONL"]
+```
+
+## Principais recursos
+
+- **Chunking estruturado por seção:** preserva `doc_id`, arquivo fonte, título e seção Markdown (`src/ingest.py`).
+- **Busca híbrida com Reciprocal Rank Fusion (RRF):** combina ranking lexical (**BM25** com normalização leve de português) e similaridade vetorial (embeddings via Ollama ou TF-IDF local sem dependências pesadas) (`src/retriever.py`).
+- **Guardrails de entrada e saída:** bloqueia tentativas de *prompt injection* e recusa perguntas fora do escopo quando a evidência fica abaixo do `MIN_CONFIDENCE_SCORE` (`src/guardrails.py`).
+- **LLM plugável com foco em privacidade:** configurado para rodar localmente via **Ollama** (`llama3.2:3b`), com fallback automático para **modo extrativo determinístico** (zero custo e zero alucinação) quando o Ollama não estiver ativo (`src/llm.py`).
+- **Auditoria segura (LGPD-friendly):** registra decisões, fontes citadas, latência e hash SHA-256 da pergunta em `data/logs/audit.jsonl`, sem salvar texto sensível puro (`src/audit.py`).
+- **API e Interface:** FastAPI (`/health`, `/ingest`, `/ask`) + Streamlit (`src/app.py`).
+
+## Resultados da avaliação automatizada (`evals/eval_rag.py`)
+
+Rodado sobre 20 casos (`17` respondíveis, `2` fora do escopo e `1` de *prompt injection*) no modo extrativo determinístico (`TF-IDF` + `BM25` + `RRF`):
+
+| Métrica | Antes do stemming leve | Depois do ajuste |
+| :--- | :---: | :---: |
+| **Hit@1 (fonte correta em 1º)** | 16/17 (94%) | **17/17 (100%)** |
+| **Hit@3 (fonte correta no Top 3)** | 16/17 (94%) | **17/17 (100%)** |
+| **Keyword Grounding na resposta** | 14/17 (82%) | **17/17 (100%)** |
+| **Recusa fora do escopo** | 2/2 (100%) | **2/2 (100%)** |
+| **Bloqueio de Prompt Injection** | 1/1 (100%) | **1/1 (100%)** |
+
+## Como executar localmente
+
+### 1. Instalar dependências
+```bash
+python -m venv .venv
+# Windows (PowerShell)
+.\.venv\Scripts\Activate.ps1
+# Linux / macOS
+# source .venv/bin/activate
+
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+### 2. (Opcional) Ativar Ollama local
+Sem o Ollama rodando, o projeto usa automaticamente o **modo extrativo** com citações reais. Para respostas generativas locais:
+```bash
+ollama pull llama3.2:3b
+ollama pull nomic-embed-text
+```
+E ajuste `EMBEDDING_PROVIDER=ollama` no `.env` se quiser embeddings densos locais.
+
+### 3. Indexar documentos, avaliar e testar
+```bash
+python -m src.ingest
+python -m evals.eval_rag
+python -m pytest -v
+```
+
+### 4. Subir API e Interface
+```bash
+# API FastAPI (docs em http://localhost:8000/docs)
+uvicorn src.api:app --reload
+
+# Em outro terminal: Interface Streamlit (http://localhost:8501)
+streamlit run src/app.py
+```
+
+### 5. Ou rodar com Docker Compose
+```bash
+docker compose up --build
+```
+
+## Estrutura do projeto
+
+```text
+secdocs-rag/
+├── data/docs/          # 10 políticas e playbooks fictícios em Markdown
+├── evals/              # Dataset com 20 perguntas e script de avaliação
+├── src/
+│   ├── api.py          # API FastAPI (/health, /ingest, /ask)
+│   ├── app.py          # Interface interativa em Streamlit
+│   ├── audit.py        # Log JSONL com hash SHA-256 da pergunta
+│   ├── config.py       # Configuração via variáveis de ambiente
+│   ├── guardrails.py   # Filtro de prompt injection e gate de evidência
+│   ├── ingest.py       # Chunking por seção Markdown e indexação
+│   ├── llm.py          # Integração Ollama + modo extrativo determinístico
+│   ├── pipeline.py     # Orquestrador ponta a ponta SecDocsRAG
+│   ├── retriever.py    # Busca híbrida (BM25 + vetores + RRF + reranking)
+│   └── text_utils.py   # Tokenização, stemming leve PT-BR e cosseno
+├── tests/test_rag.py   # Testes automatizados com pytest
+├── Dockerfile
+├── docker-compose.yml
+└── requirements.txt
+```
+
+## Próximas evoluções (roadmap)
+
+- [ ] Adicionar backend vetorial opcional com **ChromaDB** ou **Qdrant**.
+- [ ] Incluir reranker cross-encoder local opcional e testes de latência p95.
+- [ ] Expandir o dataset de avaliação para 50+ perguntas com sinônimos difíceis.
+- [ ] Publicar GitHub Actions rodando `pytest` e `evals/eval_rag.py` a cada pull request.
