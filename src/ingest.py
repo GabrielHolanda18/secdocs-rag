@@ -5,6 +5,7 @@ import json
 import os
 import re
 import tempfile
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -12,13 +13,21 @@ import httpx
 
 from pypdf import PdfReader
 
-from src.audit import write_upload_event
+from src.audit import write_delete_event, write_upload_event
 from src.config import Settings, get_settings
 from src.text_utils import compute_idf, tokenize, tfidf_vector
 
 HEADING_RE = re.compile(r"^(#{1,3})\s+(.*)$")
 SUPPORTED_EXTENSIONS = (".md", ".txt", ".pdf")
 UPLOAD_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}")
+_WINDOWS_RESERVED_STEMS = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
 MIN_TEXT_CHARS = 35
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_PDF_PAGES = 200
@@ -34,6 +43,35 @@ class DocumentValidationError(ValueError):
 def is_valid_upload_name(filename: str) -> bool:
     """Allowlist de nome de upload: sem caminho, ocultos, NUL ou sintaxe Markdown."""
     return bool(filename) and "\x00" not in filename and UPLOAD_NAME_RE.fullmatch(filename) is not None
+
+
+def normalize_upload_name(filename: str) -> str:
+    """Normaliza espacos, acentos e caracteres especiais mantendo a allowlist estrita."""
+    if not filename or "\x00" in filename:
+        return ""
+    base = Path(filename).name.strip()
+    if not base or base.startswith("."):
+        return ""
+    if "." not in base:
+        suffix = ""
+        stem = base
+    else:
+        stem, ext = base.rsplit(".", 1)
+        suffix = f".{ext.lower()}" if ext else ""
+    # Remove acentos via NFKD e converte espacos/simbolos em underscore.
+    stem = unicodedata.normalize("NFKD", stem).encode("ascii", "ignore").decode("ascii")
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem)
+    stem = re.sub(r"[_]{2,}", "_", stem)
+    stem = re.sub(r"[-]{2,}", "-", stem)
+    stem = stem.strip("._-")
+    if not stem or stem.upper() in _WINDOWS_RESERVED_STEMS:
+        return ""
+    max_stem = max(1, 121 - len(suffix))
+    stem = stem[:max_stem].rstrip("._-")
+    if not stem or stem.upper() in _WINDOWS_RESERVED_STEMS:
+        return ""
+    normalized = f"{stem}{suffix}"
+    return normalized if is_valid_upload_name(normalized) else ""
 
 
 def parse_markdown_sections(text: str, source: str) -> list[dict[str, Any]]:
@@ -130,7 +168,13 @@ def parse_plain_text(
             chunk_idx += 1
         if end >= len(cleaned):
             break
-        start = max(start + 1, end - overlap if (end - overlap) > start else start + step)
+        next_start = max(start + 1, end - overlap if (end - overlap) > start else start + step)
+        # Alinha o inicio do proximo trecho ao comeco de uma palavra inteira.
+        if next_start > 0 and not cleaned[next_start - 1].isspace():
+            space_at = cleaned.find(" ", next_start, end)
+            if space_at != -1:
+                next_start = space_at + 1
+        start = next_start
 
     return chunks
 
@@ -302,21 +346,29 @@ def save_uploaded_document(
     try:
         safe_name = Path(raw_name).name if raw_name else ""
         if not is_valid_upload_name(safe_name):
+            _audit(False, "invalid_name")
             raise DocumentValidationError(
                 "Nome de arquivo invalido. Use ate 121 caracteres entre letras, numeros, ponto, hifen e underscore, comecando por letra ou numero."
             )
-        parse_document_bytes(safe_name, data, trust_level=USER_UPLOAD_TRUST_LEVEL)
+        try:
+            parse_document_bytes(safe_name, data, trust_level=USER_UPLOAD_TRUST_LEVEL)
+        except DocumentValidationError:
+            _audit(False, "validation_failed")
+            raise
 
         uploads_dir = uploads_dir.resolve()
         target = (uploads_dir / safe_name).resolve()
         if target.parent != uploads_dir:
+            _audit(False, "invalid_path")
             raise DocumentValidationError("Nome de arquivo invalido.")
         if reserved_dir is not None and (reserved_dir / safe_name).exists():
+            _audit(False, "reserved_collision")
             raise DocumentValidationError(
                 f"Ja existe um documento oficial chamado '{safe_name}'. Renomeie o arquivo para enviar."
             )
         uploads_dir.mkdir(parents=True, exist_ok=True)
         if target.exists() or target.is_symlink():
+            _audit(False, "already_exists")
             raise DocumentValidationError(
                 f"Ja existe um arquivo chamado '{safe_name}'. Renomeie o arquivo para enviar."
             )
@@ -324,21 +376,98 @@ def save_uploaded_document(
             with target.open("xb") as fh:
                 fh.write(data)
         except FileExistsError as exc:
+            _audit(False, "already_exists")
             raise DocumentValidationError(
                 f"Ja existe um arquivo chamado '{safe_name}'. Renomeie o arquivo para enviar."
             ) from exc
         except OSError as exc:
             if target.exists() or target.is_symlink():
                 target.unlink(missing_ok=True)
-            raise DocumentValidationError(f"Nao foi possivel salvar '{safe_name}': {exc}") from exc
-    except DocumentValidationError as exc:
-        _audit(False, str(exc))
+            _audit(False, f"os_error:{type(exc).__name__}")
+            raise DocumentValidationError("Nao foi possivel salvar o arquivo enviado.") from exc
+    except DocumentValidationError:
         raise
     except OSError as exc:
-        _audit(False, str(exc))
-        raise
+        _audit(False, f"os_error:{type(exc).__name__}")
+        raise DocumentValidationError("Nao foi possivel salvar o arquivo enviado.") from exc
     _audit(True, None)
     return target
+
+
+def list_uploaded_documents(uploads_dir: Path) -> list[dict[str, Any]]:
+    """Lista arquivos enviados pelo usuario em uploads_dir (sem symlinks)."""
+    if not uploads_dir.exists():
+        return []
+    items: list[dict[str, Any]] = []
+    for path in sorted(uploads_dir.iterdir()):
+        if not path.is_file() or path.is_symlink():
+            continue
+        if not is_valid_upload_name(path.name):
+            continue
+        if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            continue
+        try:
+            size_bytes = path.stat().st_size
+        except OSError:
+            continue
+        items.append({"name": path.name, "size_bytes": size_bytes})
+    return items
+
+
+def delete_uploaded_document(
+    uploads_dir: Path,
+    filename: str,
+    *,
+    reserved_dir: Path | None = None,
+    audit_log_path: Path | None = None,
+) -> None:
+    """Remove exclusivamente um arquivo valido dentro de uploads_dir."""
+    raw_name = filename if isinstance(filename, str) else str(filename or "")
+
+    def _audit(deleted: bool, reason: str | None = None) -> None:
+        if audit_log_path is not None:
+            write_delete_event(
+                audit_log_path,
+                filename=raw_name,
+                deleted=deleted,
+                reason=reason,
+                trust_level=USER_UPLOAD_TRUST_LEVEL,
+            )
+
+    try:
+        if not is_valid_upload_name(raw_name):
+            _audit(False, "invalid_name")
+            raise DocumentValidationError("Nome de arquivo invalido para remocao.")
+        if Path(raw_name).suffix.lower() not in SUPPORTED_EXTENSIONS:
+            _audit(False, "unsupported_extension")
+            raise DocumentValidationError("Tipo de arquivo nao permitido para remocao.")
+        uploads_resolved = uploads_dir.resolve()
+        if reserved_dir is not None:
+            try:
+                if uploads_resolved == reserved_dir.resolve():
+                    _audit(False, "reserved_dir")
+                    raise DocumentValidationError("Nao e permitido remover arquivos do diretorio oficial.")
+            except OSError as exc:
+                _audit(False, f"os_error:{type(exc).__name__}")
+                raise DocumentValidationError("Nao foi possivel validar o diretorio de uploads.") from exc
+        target = uploads_resolved / raw_name
+        if target.is_symlink():
+            _audit(False, "symlink_rejected")
+            raise DocumentValidationError("Nao e permitido remover links simbolicos.")
+        resolved_target = target.resolve()
+        if resolved_target.parent != uploads_resolved:
+            _audit(False, "invalid_path")
+            raise DocumentValidationError("Nome de arquivo invalido para remocao.")
+        if not resolved_target.exists() or not resolved_target.is_file():
+            _audit(False, "file_not_found")
+            raise DocumentValidationError("Arquivo nao encontrado em uploads.")
+        target.unlink()
+    except DocumentValidationError:
+        raise
+    except OSError as exc:
+        _audit(False, f"os_error:{type(exc).__name__}")
+        raise DocumentValidationError("Nao foi possivel remover o arquivo.") from exc
+    _audit(True, None)
 
 
 def fetch_ollama_embedding(text: str, base_url: str, model: str, timeout_s: float = 30.0) -> list[float]:

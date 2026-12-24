@@ -14,12 +14,104 @@ from src.config import get_settings
 from src.ingest import (
     DocumentValidationError,
     build_index,
+    delete_uploaded_document,
     is_valid_upload_name,
+    list_uploaded_documents,
+    normalize_upload_name,
     save_uploaded_document,
 )
 from src.pipeline import SecDocsRAG
 
 st.set_page_config(page_title="SecDocs RAG", page_icon="🛡️", layout="wide")
+
+# CSS estatico apenas para hierarquia visual (nenhum conteudo de documento entra aqui).
+st.markdown(
+    """
+    <style>
+    .result-answer-header {
+        background: linear-gradient(90deg, rgba(29, 78, 216, 0.28), rgba(15, 23, 42, 0.2));
+        border-left: 4px solid #3b82f6;
+        border-radius: 6px;
+        padding: 0.55rem 0.9rem;
+        margin: 0.9rem 0 0.4rem 0;
+        font-weight: 600;
+        font-size: 1.05rem;
+    }
+    .result-sources-header {
+        background: linear-gradient(90deg, rgba(16, 185, 129, 0.2), rgba(15, 23, 42, 0.15));
+        border-left: 4px solid #10b981;
+        border-radius: 6px;
+        padding: 0.5rem 0.9rem;
+        margin: 1.1rem 0 0.5rem 0;
+        font-weight: 600;
+        font-size: 1rem;
+    }
+    .trust-badge-official {
+        display: inline-block;
+        background: rgba(16, 185, 129, 0.2);
+        color: #6ee7b7;
+        border: 1px solid rgba(16, 185, 129, 0.45);
+        border-radius: 999px;
+        padding: 0.1rem 0.55rem;
+        font-size: 0.78rem;
+        font-weight: 600;
+        margin-bottom: 0.25rem;
+    }
+    .trust-badge-upload {
+        display: inline-block;
+        background: rgba(245, 158, 11, 0.2);
+        color: #fcd34d;
+        border: 1px solid rgba(245, 158, 11, 0.45);
+        border-radius: 999px;
+        padding: 0.1rem 0.55rem;
+        font-size: 0.78rem;
+        font-weight: 600;
+        margin-bottom: 0.25rem;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+def _format_size(size_bytes: int) -> str:
+    if size_bytes >= 1024 * 1024:
+        return f"{size_bytes / (1024 * 1024):.1f} MB"
+    if size_bytes >= 1024:
+        return f"{size_bytes / 1024:.1f} KB"
+    return f"{size_bytes} B"
+
+
+def _collect_reindex_feedback(cfg, rag: SecDocsRAG, prefix_msg: str = "") -> list[tuple[str, str]]:
+    messages: list[tuple[str, str]] = []
+    try:
+        stats = build_index(cfg)
+    except (DocumentValidationError, OSError) as exc:
+        write_reindex_event(cfg.audit_log_path, success=False, reason=type(exc).__name__)
+        messages.append(("error", f"Nao foi possivel reindexar: {exc}"))
+        return messages
+    write_reindex_event(
+        cfg.audit_log_path,
+        success=True,
+        doc_count=stats["doc_count"],
+        chunk_count=stats["chunk_count"],
+        skipped_count=len(stats.get("skipped_files", [])),
+    )
+    rag.reload_index()
+    messages.append(("success", f"{prefix_msg}{stats['doc_count']} docs ({stats['chunk_count']} trechos) indexados."))
+    for item in stats.get("skipped_files", []):
+        messages.append(("warning", f"{item['source']} ignorado: {item['reason']}"))
+    return messages
+
+
+def _render_feedback(messages: list[tuple[str, str]]) -> None:
+    for level, text in messages:
+        if level == "success":
+            st.success(text)
+        elif level == "error":
+            st.error(text)
+        else:
+            st.warning(text)
 
 
 @st.cache_resource
@@ -31,56 +123,48 @@ rag = load_rag()
 cfg = get_settings()
 
 st.title("🛡️ SecDocs RAG")
-st.caption("Assistente auditável de políticas e playbooks de segurança com busca híbrida, citações e guardrails.")
+st.caption(
+    "Assistente local e auditável para consultar qualquer documento (.md, .txt, .pdf) "
+    "com busca híbrida, citações verificáveis e guardrails de segurança."
+)
 
 with st.sidebar:
     st.subheader("Configuração ativa")
     st.write(f"**LLM:** `{cfg.llm_provider}` (`{cfg.ollama_model}`)")
     st.write(f"**Embeddings:** `{cfg.embedding_provider}`")
     st.write(f"**Limiar mínimo:** `{cfg.min_confidence_score}`")
-    if st.button("Reindexar documentos"):
-        try:
-            stats = build_index(cfg)
-        except (DocumentValidationError, OSError) as exc:
-            write_reindex_event(cfg.audit_log_path, success=False, reason=str(exc))
-            st.error(f"Nao foi possivel reindexar: {exc}")
-        else:
-            write_reindex_event(
-                cfg.audit_log_path,
-                success=True,
-                doc_count=stats["doc_count"],
-                chunk_count=stats["chunk_count"],
-                skipped_count=len(stats.get("skipped_files", [])),
-            )
-            rag.reload_index()
-            skipped = stats.get("skipped_files", [])
-            st.success(f"{stats['doc_count']} docs ({stats['chunk_count']} trechos) indexados.")
-            for item in skipped:
-                st.warning(f"{item['source']} ignorado: {item['reason']}")
+
+    pending_feedback = st.session_state.pop("sidebar_feedback", None)
+    if pending_feedback:
+        _render_feedback(pending_feedback)
+
+    if st.button("Reindexar documentos", use_container_width=True):
+        _render_feedback(_collect_reindex_feedback(cfg, rag))
 
     st.divider()
     st.subheader("Enviar documentos")
     uploaded_files = st.file_uploader(
-        "Adicione arquivos .md, .txt ou .pdf (ate 10 MB cada; salvos em area separada de uploads)",
+        "Adicione arquivos .md, .txt ou .pdf (até 10 MB cada; espaços e acentos são ajustados automaticamente)",
         type=["md", "txt", "pdf"],
         accept_multiple_files=True,
     )
     if uploaded_files and st.button("Salvar e indexar", use_container_width=True):
         saved: list[str] = []
+        renamed_notes: list[str] = []
         errors: list[str] = []
         for uploaded in uploaded_files:
             raw_name = uploaded.name or ""
-            safe_name = Path(raw_name).name
+            safe_name = normalize_upload_name(raw_name)
             data = uploaded.getvalue()
             if not is_valid_upload_name(safe_name):
                 write_upload_event(
                     cfg.audit_log_path,
                     filename=raw_name,
                     accepted=False,
-                    reason="Nome de arquivo invalido.",
+                    reason="invalid_name",
                     size_bytes=len(data),
                 )
-                errors.append(f"{safe_name or 'arquivo'}: nome de arquivo invalido.")
+                errors.append(f"{Path(raw_name).name or 'arquivo'}: nome de arquivo invalido.")
                 continue
             try:
                 save_uploaded_document(
@@ -94,36 +178,57 @@ with st.sidebar:
                 errors.append(f"{safe_name}: {exc}")
                 continue
             saved.append(safe_name)
+            orig_base = Path(raw_name).name
+            if orig_base and orig_base != safe_name:
+                renamed_notes.append(f"{orig_base} -> {safe_name}")
 
         if saved:
-            try:
-                stats = build_index(cfg)
-            except (DocumentValidationError, OSError) as exc:
-                write_reindex_event(cfg.audit_log_path, success=False, reason=str(exc))
-                st.error(f"Arquivo(s) salvo(s) em uploads, mas a indexacao falhou: {exc}")
-            else:
-                write_reindex_event(
-                    cfg.audit_log_path,
-                    success=True,
-                    doc_count=stats["doc_count"],
-                    chunk_count=stats["chunk_count"],
-                    skipped_count=len(stats.get("skipped_files", [])),
+            _render_feedback(
+                _collect_reindex_feedback(
+                    cfg,
+                    rag,
+                    prefix_msg=f"{len(saved)} arquivo(s) salvo(s) em uploads. ",
                 )
-                rag.reload_index()
-                st.success(
-                    f"{len(saved)} arquivo(s) salvo(s) em uploads (fora das politicas oficiais). "
-                    f"Total indexado: {stats['doc_count']} docs ({stats['chunk_count']} trechos)."
-                )
-                for item in stats.get("skipped_files", []):
-                    st.warning(f"{item['source']} ignorado: {item['reason']}")
-        else:
-            if not errors:
-                st.warning("Nenhum arquivo com extensao suportada foi salvo.")
+            )
+            if renamed_notes:
+                st.caption("Nomes ajustados automaticamente:")
+                st.text("\n".join(renamed_notes))
+        elif not errors:
+            st.warning("Nenhum arquivo com extensao suportada foi salvo.")
         if errors:
-            st.warning("Arquivos rejeitados:\n" + "\n".join(f"- {err}" for err in errors))
+            st.caption("Arquivos rejeitados:")
+            st.text("\n".join(errors))
 
     st.divider()
-    st.subheader("Perguntas de exemplo")
+    st.subheader("Gerenciar uploads")
+    uploaded_list = list_uploaded_documents(cfg.uploads_dir)
+    if not uploaded_list:
+        st.caption("Nenhum arquivo enviado ainda. Os documentos de exemplo ficam em `data/docs/`.")
+    else:
+        for item in uploaded_list:
+            col_name, col_del = st.columns([3, 1])
+            col_name.text(f"{item['name']} ({_format_size(item['size_bytes'])})")
+            if col_del.button("Remover", key=f"del_upload_{item['name']}", use_container_width=True):
+                try:
+                    delete_uploaded_document(
+                        cfg.uploads_dir,
+                        item["name"],
+                        reserved_dir=cfg.docs_dir,
+                        audit_log_path=cfg.audit_log_path,
+                    )
+                except DocumentValidationError as exc:
+                    st.error(str(exc))
+                else:
+                    st.session_state.pop("last_result", None)
+                    st.session_state["sidebar_feedback"] = _collect_reindex_feedback(
+                        cfg,
+                        rag,
+                        prefix_msg=f"'{item['name']}' removido. ",
+                    )
+                    st.rerun()
+
+    st.divider()
+    st.subheader("Perguntas de exemplo (base demo)")
     examples = [
         "Qual é o tamanho mínimo de senha para contas administrativas?",
         "Qual o SLA de resposta para um incidente P1 crítico?",
@@ -135,15 +240,32 @@ with st.sidebar:
     for ex in examples:
         if st.button(ex, use_container_width=True):
             st.session_state["question_input"] = ex
+            st.session_state["run_from_example"] = True
 
-question = st.text_input(
-    "Faça uma pergunta sobre as políticas de segurança:",
-    key="question_input",
-    placeholder="Ex.: Qual o prazo para revogar acessos após desligamento?",
-)
+with st.form("search_form", clear_on_submit=False):
+    col_q, col_btn = st.columns([5, 1])
+    with col_q:
+        question = st.text_input(
+            "Faça uma pergunta sobre seus documentos (pressione Enter para pesquisar):",
+            key="question_input",
+            placeholder="Ex.: O que é um vetor? Ou: Qual o prazo para revogar acessos?",
+            label_visibility="visible",
+        )
+    with col_btn:
+        st.markdown("<div style='height: 1.7rem;'></div>", unsafe_allow_html=True)
+        submitted = st.form_submit_button("Consultar", type="primary", use_container_width=True)
 
-if st.button("Consultar", type="primary") or (question and st.session_state.get("auto_run")):
-    res = rag.ask(question)
+should_run = submitted or bool(st.session_state.pop("run_from_example", False))
+
+if should_run and question.strip():
+    with st.spinner("Buscando nos documentos indexados..."):
+        res = rag.ask(question)
+    st.session_state["last_result"] = res
+elif should_run and not question.strip():
+    st.warning("Digite uma pergunta antes de consultar.")
+
+res = st.session_state.get("last_result")
+if res is not None:
     col1, col2, col3 = st.columns(3)
     col1.metric("Confiança", f"{res.confidence:.2f}")
     col2.metric("Latência", f"{res.latency_ms:.1f} ms")
@@ -152,13 +274,27 @@ if st.button("Consultar", type="primary") or (question and st.session_state.get(
     if res.refused:
         st.warning(f"**Recusa segura ({res.refusal_reason}):** {res.answer}")
     else:
-        st.markdown("### Resposta")
-        # Texto puro: evita renderizar HTML, links ou imagens Markdown vindos de documentos.
-        st.text(res.answer)
+        st.markdown("<div class='result-answer-header'>Resposta</div>", unsafe_allow_html=True)
+        with st.container(border=True):
+            # Texto puro: evita renderizar HTML, links ou imagens Markdown vindos de documentos.
+            st.text(res.answer)
 
-        st.markdown("### Fontes citadas")
+        st.markdown(
+            f"<div class='result-sources-header'>Fontes citadas ({len(res.citations)})</div>",
+            unsafe_allow_html=True,
+        )
         for idx, c in enumerate(res.citations, start=1):
-            with st.expander(
-                f"[{idx}] {c.source} | confianca: {c.trust_level} | {c.section} (score: {c.score:.2f})"
-            ):
-                st.text(c.excerpt)
+            badge_class = "trust-badge-official" if c.trust_level == "official" else "trust-badge-upload"
+            badge_label = "oficial" if c.trust_level == "official" else "upload"
+            with st.container(border=True):
+                meta_col, score_col = st.columns([4, 1])
+                meta_col.markdown(
+                    f"<div class='{badge_class}'>{badge_label}</div>",
+                    unsafe_allow_html=True,
+                )
+                # Texto puro: impede injecao de links/imagens Markdown via cabecalhos ## de .md.
+                meta_col.text(f"[{idx}] {c.source} · {c.section}")
+                score_col.caption(f"Score: **{c.score:.2f}**")
+                score_col.progress(max(0.0, min(1.0, float(c.score))))
+                with st.expander("Ver trecho original", expanded=(idx == 1)):
+                    st.text(c.excerpt)

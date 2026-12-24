@@ -109,6 +109,7 @@ def test_build_index_supports_txt_and_pdf(tmp_path: Path, monkeypatch) -> None:
     cfg = replace(
         get_settings(),
         docs_dir=docs_dir,
+        uploads_dir=tmp_path / "uploads",
         index_path=tmp_path / "index" / "test_index.json",
         embedding_provider="tfidf",
     )
@@ -223,6 +224,7 @@ def test_build_index_skips_bad_files_and_counts_only_indexed_docs(
     cfg = replace(
         get_settings(),
         docs_dir=docs_dir,
+        uploads_dir=tmp_path / "uploads",
         index_path=tmp_path / "index" / "test_index.json",
         embedding_provider="tfidf",
     )
@@ -249,6 +251,7 @@ def test_build_index_preserves_previous_index_when_all_files_are_invalid(tmp_pat
     cfg = replace(
         get_settings(),
         docs_dir=docs_dir,
+        uploads_dir=tmp_path / "uploads",
         index_path=index_path,
         embedding_provider="tfidf",
     )
@@ -585,3 +588,189 @@ def test_ingest_endpoint_hides_absolute_index_path_and_audits(tmp_path: Path, mo
     assert records[-1]["event"] == "reindex"
     assert records[-1]["decision"] == "succeeded"
     assert records[-1]["doc_count"] == 2
+
+
+def test_normalize_upload_name_handles_spaces_and_accents() -> None:
+    from src.ingest import normalize_upload_name
+
+    assert normalize_upload_name("Política de Férias 2026.pdf") == "Politica_de_Ferias_2026.pdf"
+    assert normalize_upload_name("Geometria Analítica (Resumo).PDF") == "Geometria_Analitica_Resumo.pdf"
+    assert normalize_upload_name("../segredo/meu arquivo.txt") == "meu_arquivo.txt"
+    assert normalize_upload_name("   .txt") == ""
+    assert normalize_upload_name("arquivo\x00ruim.txt") == ""
+
+
+def test_save_uploaded_document_normalizes_spaces_and_accents(tmp_path: Path) -> None:
+    from src.ingest import normalize_upload_name
+
+    uploads_dir = tmp_path / "uploads"
+    audit_log = tmp_path / "audit.jsonl"
+    content = (
+        "Este documento explica a definicao de vetor na geometria analitica e suas propriedades basicas."
+    ).encode("utf-8")
+
+    safe_name = normalize_upload_name("Geometria Analítica 2026.txt")
+    saved = save_uploaded_document(
+        uploads_dir,
+        safe_name,
+        content,
+        audit_log_path=audit_log,
+    )
+    assert saved.name == "Geometria_Analitica_2026.txt"
+    assert saved.exists()
+
+
+def test_list_and_delete_uploaded_document_with_audit(tmp_path: Path) -> None:
+    from src.ingest import delete_uploaded_document, list_uploaded_documents
+
+    docs_dir = tmp_path / "docs"
+    uploads_dir = tmp_path / "uploads"
+    audit_log = tmp_path / "audit.jsonl"
+    docs_dir.mkdir()
+    uploads_dir.mkdir()
+    (docs_dir / "oficial.txt").write_text(
+        "Politica oficial de seguranca que nunca deve ser removida pelo gerenciador de uploads.",
+        encoding="utf-8",
+    )
+    (uploads_dir / "nota.txt").write_text(
+        "Anotacoes pessoais de estudo sobre algebra linear e vetores no plano cartesiano.",
+        encoding="utf-8",
+    )
+
+    items = list_uploaded_documents(uploads_dir)
+    assert [i["name"] for i in items] == ["nota.txt"]
+
+    with pytest.raises(DocumentValidationError):
+        delete_uploaded_document(
+            uploads_dir,
+            "../docs/oficial.txt",
+            reserved_dir=docs_dir,
+            audit_log_path=audit_log,
+        )
+    assert (docs_dir / "oficial.txt").exists()
+
+    delete_uploaded_document(
+        uploads_dir,
+        "nota.txt",
+        reserved_dir=docs_dir,
+        audit_log_path=audit_log,
+    )
+    assert not (uploads_dir / "nota.txt").exists()
+    assert list_uploaded_documents(uploads_dir) == []
+
+    records = [
+        json.loads(line)
+        for line in audit_log.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert records[-1]["event"] == "delete"
+    assert records[-1]["decision"] == "deleted"
+
+
+def test_ollama_fallback_uses_cooldown_cache(tmp_path: Path, monkeypatch) -> None:
+    import httpx
+    import src.llm as llm_mod
+    from src.retriever import RetrievedChunk
+
+    llm_mod.reset_ollama_cooldown()
+    calls = {"count": 0}
+
+    def fake_post(*args, **kwargs):
+        calls["count"] += 1
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    cfg = _temp_settings(tmp_path, tmp_path / "docs", tmp_path / "uploads")
+    cfg = type(cfg)(
+        **{
+            **cfg.__dict__,
+            "llm_provider": "ollama",
+            "ollama_base_url": "http://127.0.0.1:19999",
+        }
+    )
+    chunk = RetrievedChunk(
+        chunk_id="c1",
+        doc_id="d1",
+        source="Geometria.pdf",
+        title="Geometria",
+        section="Pagina 1",
+        text="Um vetor e um segmento de reta orientado caracterizado por modulo, direcao e sentido.",
+        score=0.8,
+        bm25_score=6.0,
+        vector_score=0.7,
+        trust_level="user_upload",
+    )
+
+    _, p1 = llm_mod.generate_answer("O que e um vetor?", [chunk], cfg)
+    _, p2 = llm_mod.generate_answer("O que e um vetor?", [chunk], cfg)
+    assert p1 == "extractive_fallback"
+    assert p2 == "extractive_fallback"
+    assert calls["count"] == 1
+    llm_mod.reset_ollama_cooldown()
+
+
+def test_extractive_answer_prefers_definition_and_merges_pdf_lines() -> None:
+    from src.llm import _extractive_answer
+    from src.retriever import RetrievedChunk
+
+    chunk = RetrievedChunk(
+        chunk_id="g1",
+        doc_id="g",
+        source="Geometria.pdf",
+        title="Geometria",
+        section="Pagina 1",
+        text=(
+            "1. u + v = v + u para todo vetor u e v (Comutatividade);\n"
+            "3. O vetor nulo 0 e o unico vetor do espaco tal que u + 0 = u;\n"
+            "Definicao: Um vetor e um objeto matematico\n"
+            "caracterizado por modulo, direcao e sentido no espaco.\n"
+            "4. Dado qualquer vetor v, o vetor oposto\n"
+            "e o unico vetor tal que v + (-v) = 0."
+        ),
+        score=0.75,
+        bm25_score=5.5,
+        vector_score=0.65,
+        trust_level="user_upload",
+    )
+
+    answer = _extractive_answer("o que e um vetor", [chunk], max_lines=4)
+    first_bullet = answer.splitlines()[1]
+    assert "objeto matematico caracterizado por modulo, direcao e sentido" in first_bullet
+    assert "o unico vetor tal que v + (-v) = 0" in answer
+
+
+def test_upload_hardening_from_reviews(tmp_path: Path) -> None:
+    from src.ingest import delete_uploaded_document, list_uploaded_documents, normalize_upload_name
+    from src.llm import _extract_candidate_units
+
+    assert normalize_upload_name("CON.txt") == ""
+    assert normalize_upload_name("nul.pdf") == ""
+    assert normalize_upload_name("COM1.md") == ""
+
+    uploads_dir = tmp_path / "uploads"
+    audit_log = tmp_path / "audit.jsonl"
+    uploads_dir.mkdir()
+    (uploads_dir / ".hidden.txt").write_text("oculto " * 10, encoding="utf-8")
+    (uploads_dir / "config.json").write_text('{"x": 1}', encoding="utf-8")
+    (uploads_dir / "visivel.txt").write_text("visivel " * 10, encoding="utf-8")
+
+    assert [i["name"] for i in list_uploaded_documents(uploads_dir)] == ["visivel.txt"]
+
+    with pytest.raises(DocumentValidationError):
+        delete_uploaded_document(uploads_dir, "config.json", audit_log_path=audit_log)
+    assert (uploads_dir / "config.json").exists()
+
+    with pytest.raises(DocumentValidationError):
+        delete_uploaded_document(uploads_dir, "folha_secreta_2026.pdf", audit_log_path=audit_log)
+
+    reasons = [
+        json.loads(line)["reason"]
+        for line in audit_log.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert reasons == ["unsupported_extension", "file_not_found"]
+    assert all("folha_secreta_2026" not in (r or "") for r in reasons)
+
+    md_table = "| Prioridade | SLA de Resposta |\n| --- | --- |\n| P1 Critico | 15 minutos no maximo |"
+    units = _extract_candidate_units(md_table)
+    assert units == ["| Prioridade | SLA de Resposta |", "| P1 Critico | 15 minutos no maximo |"]
