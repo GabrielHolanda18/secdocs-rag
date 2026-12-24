@@ -55,7 +55,8 @@ O `src/ingest.py` lê e divide em seções (`33` trechos) os `10` documentos fic
 | `09_privacidade_lgpd_dados.md` | Privacidade, LGPD e Classificação de Dados |
 | `10_controles_iso27001_resumo.md` | Resumo de Controles ISO/IEC 27001:2022 (Referência Rápida) |
 
-Para testar com outros documentos `.md` públicos, adicione ou substitua os arquivos em `data/docs/` e rode `python -m src.ingest` (ou clique em **Reindexar documentos** na barra lateral do Streamlit).
+- **Formatos suportados:** `.md` (fatiado por títulos `#`, `##`, `###`), `.txt` (fatiado com sobreposição) e `.pdf` (extraído por página via `pypdf`, citando `Pagina N`).
+- **Como usar seus próprios arquivos:** envie direto pela opção **Enviar documentos** na barra lateral do Streamlit (botão **Salvar e indexar**) ou coloque os arquivos em `data/docs/` e rode `python -m src.ingest`.
 
 ## Como executar localmente
 

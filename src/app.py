@@ -10,7 +10,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from src.config import get_settings
-from src.ingest import build_index
+from src.ingest import SUPPORTED_EXTENSIONS, build_index
 from src.pipeline import SecDocsRAG
 
 st.set_page_config(page_title="SecDocs RAG", page_icon="🛡️", layout="wide")
@@ -36,6 +36,35 @@ with st.sidebar:
         stats = build_index(cfg)
         rag.reload_index()
         st.success(f"{stats['doc_count']} docs ({stats['chunk_count']} trechos) indexados.")
+
+    st.divider()
+    st.subheader("Enviar documentos")
+    uploaded_files = st.file_uploader(
+        "Adicione arquivos .md, .txt ou .pdf",
+        type=["md", "txt", "pdf"],
+        accept_multiple_files=True,
+    )
+    if uploaded_files and st.button("Salvar e indexar", use_container_width=True):
+        cfg.docs_dir.mkdir(parents=True, exist_ok=True)
+        saved: list[str] = []
+        for uploaded in uploaded_files:
+            safe_name = Path(uploaded.name).name
+            if Path(safe_name).suffix.lower() not in SUPPORTED_EXTENSIONS:
+                continue
+            target = (cfg.docs_dir / safe_name).resolve()
+            if cfg.docs_dir.resolve() not in target.parents:
+                continue
+            target.write_bytes(uploaded.getvalue())
+            saved.append(safe_name)
+        if saved:
+            stats = build_index(cfg)
+            rag.reload_index()
+            st.success(
+                f"{len(saved)} arquivo(s) salvo(s). Total indexado: "
+                f"{stats['doc_count']} docs ({stats['chunk_count']} trechos)."
+            )
+        else:
+            st.warning("Nenhum arquivo com extensao suportada foi salvo.")
 
     st.divider()
     st.subheader("Perguntas de exemplo")
