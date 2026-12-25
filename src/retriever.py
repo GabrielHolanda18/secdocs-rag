@@ -18,6 +18,43 @@ _DEFINITION_TEXT_RE = re.compile(
     r"\b(?:e\s+definid[oa]\s+como|define-se|definicao|consiste\s+em|refere-se|corresponde\s+a|trata-se\s+de|significa)\b"
 )
 
+# Sinonimos comuns em portugues aplicados apenas na expansao da consulta
+# (nao exige reindexacao e melhora recall lexical em parafrases).
+_QUERY_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "repetir": ("reutilizar",),
+    "reusar": ("reutilizar",),
+    "antig": ("anterior",),
+    "passad": ("anterior",),
+    "travar": ("bloquear",),
+    "trancar": ("bloquear",),
+    "deletar": ("excluir",),
+    "apagar": ("excluir",),
+}
+
+
+def _expand_query_tokens(query_tokens: list[str]) -> list[str]:
+    expanded = list(query_tokens)
+    seen = set(expanded)
+    for tok in query_tokens:
+        for syn in _QUERY_SYNONYMS.get(tok, ()):
+            for syn_tok in tokenize(syn):
+                if syn_tok not in seen:
+                    expanded.append(syn_tok)
+                    seen.add(syn_tok)
+    return expanded
+
+
+def _matched_query_terms(query_tokens: set[str], target_tokens: set[str]) -> int:
+    matched = 0
+    for tok in query_tokens:
+        if tok in target_tokens:
+            matched += 1
+            continue
+        syns = _QUERY_SYNONYMS.get(tok, ())
+        if any(s_tok in target_tokens for syn in syns for s_tok in tokenize(syn)):
+            matched += 1
+    return matched
+
 
 def calibrate_dense_similarity(cosine: float, baseline: float) -> float:
     """Converte cosseno denso em relevancia 0..1 descontando o piso de ruido.
@@ -131,8 +168,9 @@ class HybridRetriever:
         if not query_tokens:
             return []
 
-        bm25 = self._bm25_scores(query_tokens)
-        vec = self._vector_scores(query, query_tokens)
+        search_tokens = _expand_query_tokens(query_tokens)
+        bm25 = self._bm25_scores(search_tokens)
+        vec = self._vector_scores(query, search_tokens)
 
         max_bm25 = max(bm25) if bm25 else 0.0
         max_vec = max(vec) if vec else 0.0
@@ -157,8 +195,9 @@ class HybridRetriever:
 
             # Reranking leve: bonus por correspondencia direta no titulo/secao.
             header_tokens = set(tokenize(f"{chunk['title']} {chunk['section']}"))
-            header_overlap = (len(q_set & header_tokens) / len(q_set)) if q_set else 0.0
-            term_coverage = (len(q_set & set(chunk["tokens"])) / len(q_set)) if q_set else 0.0
+            chunk_tokens = set(chunk["tokens"])
+            header_overlap = (_matched_query_terms(q_set, header_tokens) / len(q_set)) if q_set else 0.0
+            term_coverage = (_matched_query_terms(q_set, chunk_tokens) / len(q_set)) if q_set else 0.0
             trust_level = str(chunk.get("trust_level", "unknown"))
             # Bonus de definicao atua apenas na ordenacao (nao infla o score exibido nem o gate)
             # e nao permite que user_upload ultrapasse politicas oficiais so por heuristica.
