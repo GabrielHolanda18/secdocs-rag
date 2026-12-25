@@ -774,3 +774,11 @@ def test_upload_hardening_from_reviews(tmp_path: Path) -> None:
     md_table = "| Prioridade | SLA de Resposta |\n| --- | --- |\n| P1 Critico | 15 minutos no maximo |"
     units = _extract_candidate_units(md_table)
     assert units == ["| Prioridade | SLA de Resposta |", "| P1 Critico | 15 minutos no maximo |"]
+
+
+def test_strip_bold_markdown_preserves_plain_text() -> None:
+    from src.llm import strip_bold_markdown
+
+    assert strip_bold_markdown("- **3 cópias** dos dados e __0 erros__.") == "- 3 cópias dos dados e 0 erros."
+    assert strip_bold_markdown("Veja [link](https://evil.example) e a * b") == "Veja [link](https://evil.example) e a * b"
+    assert strip_bold_markdown("**linha 1**\n**linha 2**") == "linha 1\nlinha 2"

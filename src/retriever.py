@@ -19,6 +19,19 @@ _DEFINITION_TEXT_RE = re.compile(
 )
 
 
+def calibrate_dense_similarity(cosine: float, baseline: float) -> float:
+    """Converte cosseno denso em relevancia 0..1 descontando o piso de ruido.
+
+    Embeddings densos (ex.: nomic-embed-text) tem cosseno alto mesmo para textos
+    sem relacao; subtrair o baseline alinha a escala aos limiares calibrados para
+    TF-IDF (onde textos sem relacao ficam perto de zero).
+    """
+    denominator = 1.0 - baseline
+    if denominator <= 0.0:
+        return max(0.0, cosine)
+    return max(0.0, min(1.0, (cosine - baseline) / denominator))
+
+
 @dataclass(frozen=True)
 class RetrievedChunk:
     chunk_id: str
@@ -94,7 +107,13 @@ class HybridRetriever:
                     self.settings.ollama_embed_model,
                     timeout_s=self.settings.request_timeout_s,
                 )
-                return [dense_cosine(q_vec, c["dense_embedding"]) for c in chunks]
+                return [
+                    calibrate_dense_similarity(
+                        dense_cosine(q_vec, c["dense_embedding"]),
+                        self.settings.dense_cosine_baseline,
+                    )
+                    for c in chunks
+                ]
             except Exception:
                 pass
 

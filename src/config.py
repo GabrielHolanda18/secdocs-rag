@@ -26,6 +26,7 @@ class Settings:
     min_confidence_score: float = float(os.getenv("MIN_CONFIDENCE_SCORE", "0.20"))
     min_bm25_score: float = float(os.getenv("MIN_BM25_SCORE", "4.0"))
     min_vector_score: float = float(os.getenv("MIN_VECTOR_SCORE", "0.18"))
+    dense_cosine_baseline: float = float(os.getenv("DENSE_COSINE_BASELINE", "0.58"))
     max_question_chars: int = int(os.getenv("MAX_QUESTION_CHARS", "500"))
     docs_dir: Path = _resolve_path(os.getenv("DOCS_DIR", "data/docs"))
     uploads_dir: Path = _resolve_path(os.getenv("UPLOADS_DIR", "data/uploads"))

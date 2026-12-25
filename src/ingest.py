@@ -470,12 +470,45 @@ def delete_uploaded_document(
     _audit(True, None)
 
 
+def _normalize_ollama_url(base_url: str) -> str:
+    """Evita atraso de resolucao IPv6 de 'localhost' no Windows."""
+    return base_url.rstrip("/").replace("://localhost:", "://127.0.0.1:")
+
+
 def fetch_ollama_embedding(text: str, base_url: str, model: str, timeout_s: float = 30.0) -> list[float]:
-    url = f"{base_url}/api/embeddings"
+    url = f"{_normalize_ollama_url(base_url)}/api/embeddings"
     response = httpx.post(url, json={"model": model, "prompt": text}, timeout=timeout_s)
     response.raise_for_status()
     data = response.json()
     return data["embedding"]
+
+
+def fetch_ollama_embeddings_batch(
+    texts: list[str],
+    base_url: str,
+    model: str,
+    timeout_s: float = 60.0,
+    batch_size: int = 32,
+) -> list[list[float]]:
+    """Gera embeddings em lote via /api/embed reutilizando a mesma conexao HTTP."""
+    if not texts:
+        return []
+    clean_url = _normalize_ollama_url(base_url)
+    embeddings: list[list[float]] = []
+    with httpx.Client(timeout=timeout_s) as client:
+        for start in range(0, len(texts), batch_size):
+            batch = texts[start : start + batch_size]
+            response = client.post(
+                f"{clean_url}/api/embed",
+                json={"model": model, "input": batch},
+            )
+            response.raise_for_status()
+            data = response.json()
+            batch_vecs = data.get("embeddings")
+            if not isinstance(batch_vecs, list) or len(batch_vecs) != len(batch):
+                raise ValueError("Resposta invalida de /api/embed")
+            embeddings.extend(batch_vecs)
+    return embeddings
 
 
 def _list_document_files(directory: Path) -> list[Path]:
@@ -531,22 +564,27 @@ def build_index(settings: Settings | None = None) -> dict[str, Any]:
     idf = compute_idf(docs_tokens)
 
     embedding_provider_used = cfg.embedding_provider
-    for chunk, tokens in zip(all_chunks, docs_tokens):
-        chunk["tokens"] = tokens
-        chunk["tfidf"] = tfidf_vector(tokens, idf)
-        chunk["dense_embedding"] = None
-        if cfg.embedding_provider == "ollama":
-            try:
-                chunk["dense_embedding"] = fetch_ollama_embedding(
-                    f"{chunk['title']} - {chunk['section']}\n{chunk['text']}",
+    dense_embeddings: list[list[float] | None] = [None] * len(all_chunks)
+    if cfg.embedding_provider == "ollama" and all_chunks:
+        texts = [f"{c['title']} - {c['section']}\n{c['text']}" for c in all_chunks]
+        try:
+            dense_embeddings = list(
+                fetch_ollama_embeddings_batch(
+                    texts,
                     cfg.ollama_base_url,
                     cfg.ollama_embed_model,
-                    timeout_s=cfg.request_timeout_s,
+                    timeout_s=max(cfg.request_timeout_s, 60.0),
                 )
-            except Exception:
-                # Fallback automatico para TF-IDF se o Ollama nao estiver rodando.
-                embedding_provider_used = "tfidf"
-                chunk["dense_embedding"] = None
+            )
+        except Exception:
+            # Fallback automatico para TF-IDF se o Ollama nao estiver rodando ou falhar.
+            embedding_provider_used = "tfidf"
+            dense_embeddings = [None] * len(all_chunks)
+
+    for chunk, tokens, dense_vec in zip(all_chunks, docs_tokens, dense_embeddings):
+        chunk["tokens"] = tokens
+        chunk["tfidf"] = tfidf_vector(tokens, idf)
+        chunk["dense_embedding"] = dense_vec
 
     avg_dl = (sum(len(t) for t in docs_tokens) / len(docs_tokens)) if docs_tokens else 0.0
     index_data: dict[str, Any] = {
