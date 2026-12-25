@@ -111,7 +111,8 @@ A suíte atual conta com **40 testes automatizados** (`pytest`) e **20 casos de 
 | `EMBEDDING_PROVIDER` | `tfidf` | `tfidf` (local leve) ou `ollama` (embeddings via `nomic-embed-text`). |
 | `MIN_CONFIDENCE_SCORE` | `0.20` | Limiar mínimo combinado para aceitar responder. |
 | `MIN_BM25_SCORE` | `4.0` | Piso absoluto mínimo no ranking lexical BM25. |
-| `MIN_VECTOR_SCORE` | `0.18` | Piso absoluto mínimo na similaridade vetorial. |
+| `MIN_VECTOR_SCORE` | `0.18` | Piso absoluto mínimo na similaridade vetorial (após desconto do baseline em embeddings densos). |
+| `DENSE_COSINE_BASELINE` | `0.58` | Piso de cosseno denso (Ollama) subtraído antes de aplicar `MIN_VECTOR_SCORE`; recalibre se trocar o modelo de embeddings. |
 | `MAX_QUESTION_CHARS` | `500` | Limite máximo de caracteres por pergunta. |
 | `AUDIT_HMAC_KEY` | *(vazia em dev)* | Segredo para assinar hashes HMAC-SHA256 no `audit.jsonl` (se vazia, usa chave aleatória por processo). |
 
