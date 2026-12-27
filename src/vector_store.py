@@ -77,7 +77,11 @@ class ChromaVectorStore:
         if self._client is None:
             chromadb = _import_chromadb()
             self.persist_dir.mkdir(parents=True, exist_ok=True)
-            self._client = chromadb.PersistentClient(path=str(self.persist_dir))
+            client_kwargs: dict[str, Any] = {"path": str(self.persist_dir)}
+            settings_cls = getattr(getattr(chromadb, "config", None), "Settings", None)
+            if settings_cls is not None:
+                client_kwargs["settings"] = settings_cls(anonymized_telemetry=False)
+            self._client = chromadb.PersistentClient(**client_kwargs)
         return self._client
 
     def _get_collection(self) -> Any:
@@ -97,6 +101,23 @@ class ChromaVectorStore:
         """Descarta handle em cache quando gerenciado por cliente para refletir reindexacoes."""
         if self._client is not None or not self._has_injected_collection:
             self._collection = None
+
+    def count(self) -> int:
+        collection = self._get_collection()
+        if hasattr(collection, "count"):
+            return int(collection.count())
+        existing = collection.get(include=[])
+        return len(existing.get("ids") or [])
+
+    def delete_stale_ids(self, keep_ids: set[str]) -> int:
+        collection = self._get_collection()
+        if not hasattr(collection, "get") or not hasattr(collection, "delete"):
+            return 0
+        existing = collection.get(include=[])
+        stale = [cid for cid in (existing.get("ids") or []) if cid not in keep_ids]
+        if stale:
+            collection.delete(ids=stale)
+        return len(stale)
 
     def upsert_chunks(self, chunks: list[dict[str, Any]]) -> int:
         if not chunks:

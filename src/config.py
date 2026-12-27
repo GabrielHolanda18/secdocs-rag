@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -10,6 +11,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
 SUPPORTED_VECTOR_BACKENDS = ("local", "chroma")
+_CHROMA_COLLECTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,61}[A-Za-z0-9]$")
 
 
 def _resolve_path(value: str) -> Path:
@@ -59,6 +61,19 @@ class Settings:
             raise ValueError(
                 f"VECTOR_BACKEND invalido: '{self.vector_backend}'. Valores aceitos: {allowed}."
             )
+        if not _CHROMA_COLLECTION_RE.match(self.chroma_collection):
+            raise ValueError(
+                f"CHROMA_COLLECTION invalida: {self.chroma_collection!r}."
+            )
+        raw_persist = str(self.chroma_persist_dir)
+        if "\x00" in raw_persist or self.chroma_persist_dir.is_symlink():
+            raise ValueError(f"CHROMA_PERSIST_DIR invalido: {self.chroma_persist_dir!r}.")
+        resolved_persist = self.chroma_persist_dir.resolve()
+        for protected in (BASE_DIR.resolve(), self.docs_dir.resolve(), self.uploads_dir.resolve()):
+            if resolved_persist == protected:
+                raise ValueError(
+                    f"CHROMA_PERSIST_DIR nao pode coincidir com {protected}."
+                )
 
 
 def get_settings() -> Settings:

@@ -108,6 +108,14 @@ class HybridRetriever:
             else:
                 build_index(self.settings)
         self.index = json.loads(self.settings.index_path.read_text(encoding="utf-8"))
+        if self.vector_store is not None and self.index.get("chunks"):
+            if hasattr(self.vector_store, "count") and self.vector_store.count() == 0:
+                try:
+                    self.vector_store.upsert_chunks(self.index["chunks"])
+                except ImportError:
+                    raise
+                except Exception:
+                    pass
 
     def reload(self) -> None:
         if self.vector_store is not None:
@@ -172,8 +180,21 @@ class HybridRetriever:
             }
             return [score_by_id.get(c["chunk_id"], 0.0) for c in chunks]
 
-        hits = self.vector_store.search(query_text=query, top_k=len(chunks))
-        score_by_id = {hit.chunk_id: hit.score for hit in hits}
+        try:
+            hits = self.vector_store.search(query_text=query, top_k=len(chunks))
+        except ImportError:
+            raise
+        except Exception:
+            return None
+        if not hits:
+            return None
+        score_by_id = {
+            hit.chunk_id: calibrate_dense_similarity(
+                hit.score,
+                self.settings.dense_cosine_baseline,
+            )
+            for hit in hits
+        }
         return [score_by_id.get(c["chunk_id"], 0.0) for c in chunks]
 
     def _vector_scores(self, query: str, query_tokens: list[str]) -> list[float]:

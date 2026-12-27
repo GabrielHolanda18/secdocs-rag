@@ -11,6 +11,7 @@ __pycache__
 data/index
 data/uploads
 data/logs
+data/chroma
 *.log
 *.pem
 *.key

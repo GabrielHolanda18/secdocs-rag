@@ -611,8 +611,9 @@ def build_index(
     }
 
     if chroma_store is not None:
-        chroma_store.reset()
         chroma_store.upsert_chunks(all_chunks)
+        keep_ids = {str(c["chunk_id"]) for c in all_chunks}
+        chroma_store.delete_stale_ids(keep_ids)
 
     cfg.index_path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(index_data, ensure_ascii=False, indent=2)
