@@ -86,17 +86,32 @@ class RetrievedChunk:
 class HybridRetriever:
     """Busca hibrida combinando BM25 + similaridade vetorial via RRF e reranking leve."""
 
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        vector_store: Any | None = None,
+    ) -> None:
         self.settings = settings or get_settings()
         self.index: dict[str, Any] | None = None
+        self.vector_store: Any | None = None
+        if self.settings.vector_backend == "chroma":
+            from src.vector_store import ChromaVectorStore
+
+            self.vector_store = vector_store or ChromaVectorStore.from_settings(self.settings)
         self._load_or_build()
 
     def _load_or_build(self) -> None:
         if not self.settings.index_path.exists():
-            build_index(self.settings)
+            if self.vector_store is not None:
+                build_index(self.settings, vector_store=self.vector_store)
+            else:
+                build_index(self.settings)
         self.index = json.loads(self.settings.index_path.read_text(encoding="utf-8"))
 
     def reload(self) -> None:
+        if self.vector_store is not None:
+            self.vector_store.refresh()
         self._load_or_build()
 
     def _bm25_scores(self, query_tokens: list[str], k1: float = 1.5, b: float = 0.75) -> list[float]:
@@ -127,6 +142,40 @@ class HybridRetriever:
             scores.append(score)
         return scores
 
+    def _chroma_vector_scores(self, query: str, use_dense: bool) -> list[float] | None:
+        assert self.index is not None
+        assert self.vector_store is not None
+        chunks = self.index["chunks"]
+        if not chunks:
+            return []
+
+        if use_dense:
+            try:
+                q_vec = fetch_ollama_embedding(
+                    query,
+                    self.settings.ollama_base_url,
+                    self.settings.ollama_embed_model,
+                    timeout_s=self.settings.request_timeout_s,
+                )
+            except Exception:
+                return None
+            hits = self.vector_store.search(
+                query_embedding=q_vec,
+                top_k=len(chunks),
+            )
+            score_by_id = {
+                hit.chunk_id: calibrate_dense_similarity(
+                    hit.score,
+                    self.settings.dense_cosine_baseline,
+                )
+                for hit in hits
+            }
+            return [score_by_id.get(c["chunk_id"], 0.0) for c in chunks]
+
+        hits = self.vector_store.search(query_text=query, top_k=len(chunks))
+        score_by_id = {hit.chunk_id: hit.score for hit in hits}
+        return [score_by_id.get(c["chunk_id"], 0.0) for c in chunks]
+
     def _vector_scores(self, query: str, query_tokens: list[str]) -> list[float]:
         assert self.index is not None
         chunks = self.index["chunks"]
@@ -135,6 +184,13 @@ class HybridRetriever:
             self.index.get("embedding_provider") == "ollama"
             and all(c.get("dense_embedding") for c in chunks)
         )
+
+        if self.settings.vector_backend == "chroma" and self.vector_store is not None:
+            chroma_scores = self._chroma_vector_scores(query, use_dense=use_dense)
+            if chroma_scores is not None:
+                return chroma_scores
+            q_tfidf = tfidf_vector(query_tokens, idf)
+            return [sparse_cosine(q_tfidf, c["tfidf"]) for c in chunks]
 
         if use_dense:
             try:

@@ -14,6 +14,7 @@ venv/
 data/index/
 data/uploads/
 data/logs/
+data/chroma/
 *.log
 .DS_Store
 Thumbs.db
