@@ -115,6 +115,9 @@ A suíte atual conta com **47 testes automatizados** (`pytest`) e **56 casos de 
 | `MIN_BM25_SCORE` | `4.0` | Piso absoluto mínimo no ranking lexical BM25. |
 | `MIN_VECTOR_SCORE` | `0.18` | Piso absoluto mínimo na similaridade vetorial (após desconto do baseline em embeddings densos). |
 | `DENSE_COSINE_BASELINE` | `0.58` | Piso de cosseno denso (Ollama) subtraído antes de aplicar `MIN_VECTOR_SCORE`; recalibre se trocar o modelo de embeddings. |
+| `RERANKER_BACKEND` | `none` | `none` (padrão rápido, sem downloads) ou `cross_encoder` (reranker local opcional via `sentence-transformers`). |
+| `RERANKER_MODEL` | `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1` | Modelo Hugging Face usado quando `RERANKER_BACKEND=cross_encoder`. |
+| `RERANKER_MIN_SCORE` | *(vazia)* | Limiar mínimo opcional do score do reranker para descartar candidatos de baixa relevância. |
 | `MAX_QUESTION_CHARS` | `500` | Limite máximo de caracteres por pergunta. |
 | `AUDIT_HMAC_KEY` | *(vazia em dev)* | Segredo para assinar hashes HMAC-SHA256 no `audit.jsonl` (se vazia, usa chave aleatória por processo). |
 
@@ -164,6 +167,6 @@ secdocs-rag/
 ## Próximas evoluções (roadmap)
 
 - [ ] Adicionar backend vetorial opcional com **ChromaDB** ou **Qdrant**.
-- [ ] Incluir reranker cross-encoder local opcional e testes de latência p95.
+- [x] Incluir reranker cross-encoder local opcional e testes de latência p95.
 - [x] Expandir o dataset de avaliação para 50+ perguntas com sinônimos difíceis.
 - [x] Publicar GitHub Actions rodando `pytest` e `evals/eval_rag.py` a cada pull request.

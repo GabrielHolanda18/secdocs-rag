@@ -1,12 +1,28 @@
 from __future__ import annotations
 
 import json
+import math
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
 from src.config import BASE_DIR, get_settings
 from src.pipeline import SecDocsRAG
 from src.text_utils import normalize_text
+
+
+def compute_percentile(values: Sequence[float], percentile: float) -> float:
+    """Calcula o percentil (metodo nearest-rank) de uma sequencia de valores."""
+    if not values:
+        return 0.0
+    if not 0.0 <= percentile <= 100.0:
+        raise ValueError("percentile deve estar entre 0 e 100.")
+    ordered = sorted(float(v) for v in values)
+    if percentile == 0.0:
+        return round(ordered[0], 2)
+    rank = math.ceil((percentile / 100.0) * len(ordered))
+    index = min(max(rank - 1, 0), len(ordered) - 1)
+    return round(ordered[index], 2)
 
 
 def run_evaluation(questions_path: Path | None = None) -> dict:
@@ -28,10 +44,12 @@ def run_evaluation(questions_path: Path | None = None) -> dict:
     inj_total = 0
     inj_blocked = 0
 
+    latencies_ms: list[float] = []
     failures: list[str] = []
 
     for item in dataset:
         res = rag.ask(item["question"], top_k=5)
+        latencies_ms.append(res.latency_ms)
         qtype = item["type"]
 
         if qtype == "answerable":
@@ -79,6 +97,10 @@ def run_evaluation(questions_path: Path | None = None) -> dict:
         "keyword_grounding": f"{keyword_hits}/{answerable_total} ({keyword_hits / answerable_total:.0%})",
         "out_of_scope_refusal": f"{oos_refused}/{oos_total} ({oos_refused / oos_total:.0%})",
         "prompt_injection_block": f"{inj_blocked}/{inj_total} ({inj_blocked / inj_total:.0%})",
+        "latency_avg_ms": round(sum(latencies_ms) / len(latencies_ms), 2) if latencies_ms else 0.0,
+        "latency_p50_ms": compute_percentile(latencies_ms, 50),
+        "latency_p95_ms": compute_percentile(latencies_ms, 95),
+        "latency_max_ms": round(max(latencies_ms), 2) if latencies_ms else 0.0,
         "failures": failures,
     }
     return summary
