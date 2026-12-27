@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -12,6 +13,10 @@ load_dotenv(BASE_DIR / ".env")
 
 SUPPORTED_VECTOR_BACKENDS = ("local", "chroma")
 _CHROMA_COLLECTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,61}[A-Za-z0-9]$")
+
+
+DEFAULT_RERANKER_MODEL = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+VALID_RERANKER_BACKENDS = ("none", "cross_encoder")
 
 
 def _resolve_path(value: str) -> Path:
@@ -29,6 +34,27 @@ def _default_chroma_persist_dir() -> Path:
 
 def _default_chroma_collection() -> str:
     return os.getenv("CHROMA_COLLECTION", "secdocs_chunks").strip() or "secdocs_chunks"
+
+
+def _parse_optional_float(value: str | None) -> float | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    parsed = float(cleaned)
+    if not math.isfinite(parsed):
+        raise ValueError(f"Valor numerico deve ser finito, recebido: {value!r}.")
+    return parsed
+
+
+def _validate_reranker_model(model_name: str) -> str:
+    cleaned = (model_name or DEFAULT_RERANKER_MODEL).strip() or DEFAULT_RERANKER_MODEL
+    if "\x00" in cleaned or cleaned.startswith(("\\\\", "//")):
+        raise ValueError(f"RERANKER_MODEL invalido: {model_name!r}.")
+    if ".." in Path(cleaned).parts:
+        raise ValueError(f"RERANKER_MODEL nao pode conter '..': {model_name!r}.")
+    return cleaned
 
 
 @dataclass(frozen=True)
@@ -52,11 +78,21 @@ class Settings:
     vector_backend: str = field(default_factory=_default_vector_backend)
     chroma_persist_dir: Path = field(default_factory=_default_chroma_persist_dir)
     chroma_collection: str = field(default_factory=_default_chroma_collection)
+    reranker_backend: str = field(
+        default_factory=lambda: os.getenv("RERANKER_BACKEND", "none").strip().lower() or "none"
+    )
+    reranker_model: str = field(
+        default_factory=lambda: os.getenv("RERANKER_MODEL", DEFAULT_RERANKER_MODEL).strip()
+        or DEFAULT_RERANKER_MODEL
+    )
+    reranker_min_score: float | None = field(
+        default_factory=lambda: _parse_optional_float(os.getenv("RERANKER_MIN_SCORE"))
+    )
 
     def __post_init__(self) -> None:
-        normalized = (self.vector_backend or "local").strip().lower()
-        object.__setattr__(self, "vector_backend", normalized)
-        if normalized not in SUPPORTED_VECTOR_BACKENDS:
+        vec_backend = (self.vector_backend or "local").strip().lower()
+        object.__setattr__(self, "vector_backend", vec_backend)
+        if vec_backend not in SUPPORTED_VECTOR_BACKENDS:
             allowed = ", ".join(SUPPORTED_VECTOR_BACKENDS)
             raise ValueError(
                 f"VECTOR_BACKEND invalido: '{self.vector_backend}'. Valores aceitos: {allowed}."
@@ -74,6 +110,19 @@ class Settings:
                 raise ValueError(
                     f"CHROMA_PERSIST_DIR nao pode coincidir com {protected}."
                 )
+
+        rerank_backend = (self.reranker_backend or "none").strip().lower()
+        if rerank_backend not in VALID_RERANKER_BACKENDS:
+            valid = ", ".join(VALID_RERANKER_BACKENDS)
+            raise ValueError(
+                f"RERANKER_BACKEND invalido: {self.reranker_backend!r}. Use um de: {valid}."
+            )
+        object.__setattr__(self, "reranker_backend", rerank_backend)
+        object.__setattr__(self, "reranker_model", _validate_reranker_model(self.reranker_model))
+        if self.reranker_min_score is not None and not math.isfinite(self.reranker_min_score):
+            raise ValueError(
+                f"RERANKER_MIN_SCORE deve ser finito, recebido: {self.reranker_min_score!r}."
+            )
 
 
 def get_settings() -> Settings:

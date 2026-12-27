@@ -8,7 +8,7 @@ from src.audit import write_audit_event
 from src.config import Settings, get_settings
 from src.guardrails import check_context_guardrails, check_evidence_gate, check_input_guardrails
 from src.llm import generate_answer
-from src.retriever import HybridRetriever
+from src.retriever import HybridRetriever, Reranker, RerankerScorer
 
 
 @dataclass(frozen=True)
@@ -38,9 +38,14 @@ class AskResponse:
 
 
 class SecDocsRAG:
-    def __init__(self, settings: Settings | None = None, write_audit: bool = True) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        write_audit: bool = True,
+        reranker: Reranker | RerankerScorer | None = None,
+    ) -> None:
         self.settings = settings or get_settings()
-        self.retriever = HybridRetriever(self.settings)
+        self.retriever = HybridRetriever(self.settings, reranker=reranker)
         self.write_audit = write_audit
 
     def reload_index(self) -> None:
@@ -101,11 +106,20 @@ class SecDocsRAG:
                 citations=[],
             )
 
+        if top is not None and top.reranker_score is not None:
+            gate_score = max(c.score for c in chunks)
+            gate_bm25 = max(c.bm25_score for c in chunks)
+            gate_vector = max(c.vector_score for c in chunks)
+        else:
+            gate_score = top_score
+            gate_bm25 = top.bm25_score if top else None
+            gate_vector = top.vector_score if top else None
+
         evidence_check = check_evidence_gate(
-            top_score,
+            gate_score,
             self.settings.min_confidence_score,
-            bm25_score=top.bm25_score if top else None,
-            vector_score=top.vector_score if top else None,
+            bm25_score=gate_bm25,
+            vector_score=gate_vector,
             min_bm25=self.settings.min_bm25_score,
             min_vector=self.settings.min_vector_score,
         )

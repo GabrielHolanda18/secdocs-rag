@@ -43,15 +43,17 @@ As principais defesas aplicadas ao pipeline de ingestão, busca, resposta, audit
 
 ## Resultados da avaliação automatizada (`evals/eval_rag.py`)
 
-Rodado sobre 20 casos (`17` respondíveis, `2` fora do escopo e `1` de *prompt injection*) no modo extrativo determinístico (`TF-IDF` + `BM25` + `RRF`):
+Executado sobre `56` casos (`45` respondíveis, `6` fora do escopo e `5` de *prompt injection*) no modo extrativo determinístico (`LLM_PROVIDER=extractive`, `TF-IDF` + `BM25` + `RRF`, padrão da CI):
 
-| Métrica | Antes do stemming leve | Depois do ajuste |
-| :--- | :---: | :---: |
-| **Hit@1 (fonte correta em 1º)** | 16/17 (94%) | **17/17 (100%)** |
-| **Hit@3 (fonte correta no Top 3)** | 16/17 (94%) | **17/17 (100%)** |
-| **Keyword Grounding na resposta** | 14/17 (82%) | **17/17 (100%)** |
-| **Recusa fora do escopo** | 2/2 (100%) | **2/2 (100%)** |
-| **Bloqueio de Prompt Injection** | 1/1 (100%) | **1/1 (100%)** |
+| Métrica | `TF-IDF` + `BM25` + `RRF` (CI) |
+| :--- | :---: |
+| **Hit@1 (fonte correta em 1º)** | **45/45 (100%)** |
+| **Hit@3 (fonte correta no Top 3)** | **45/45 (100%)** |
+| **Keyword Grounding na resposta** | **45/45 (100%)** |
+| **Recusa fora do escopo** | **6/6 (100%)** |
+| **Bloqueio de Prompt Injection** | **5/5 (100%)** |
+
+Comparativo com **Ollama (`nomic-embed-text`)**: no registro do commit `e590742` (não reexecutado nesta verificação porque o serviço local do Ollama não estava ativo), o modo denso obteve **45/45** nos casos respondíveis e **5/6** na recusa fora do escopo — o caso `q49` (*"Qual e a politica de reembolso de passagens aereas e hospedagem?"*) não foi recusado e ficou documentado para a etapa de reranker. As métricas discriminadas de `Hit@1`/`Hit@3`/`Keyword Grounding` e bloqueio de *prompt injection* para Ollama não constam separadas nesse commit.
 
 ## Base de conhecimento (`data/docs/`)
 
@@ -101,7 +103,7 @@ python -m src.ingest
 python -m evals.eval_rag
 python -m pytest -v
 ```
-A suíte atual conta com **40 testes automatizados** (`pytest`) e **20 casos de avaliação** (`evals/eval_rag.py`).
+A suíte atual conta com **47 testes automatizados** (`pytest`) e **56 casos de avaliação** (`evals/eval_rag.py`).
 
 ### Principais variáveis de ambiente (`.env`)
 
@@ -113,6 +115,9 @@ A suíte atual conta com **40 testes automatizados** (`pytest`) e **20 casos de 
 | `MIN_BM25_SCORE` | `4.0` | Piso absoluto mínimo no ranking lexical BM25. |
 | `MIN_VECTOR_SCORE` | `0.18` | Piso absoluto mínimo na similaridade vetorial (após desconto do baseline em embeddings densos). |
 | `DENSE_COSINE_BASELINE` | `0.58` | Piso de cosseno denso (Ollama) subtraído antes de aplicar `MIN_VECTOR_SCORE`; recalibre se trocar o modelo de embeddings. |
+| `RERANKER_BACKEND` | `none` | `none` (padrão rápido, sem downloads) ou `cross_encoder` (reranker local opcional via `sentence-transformers`). |
+| `RERANKER_MODEL` | `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1` | Modelo Hugging Face usado quando `RERANKER_BACKEND=cross_encoder`. |
+| `RERANKER_MIN_SCORE` | *(vazia)* | Limiar mínimo opcional do score do reranker para descartar candidatos de baixa relevância. |
 | `MAX_QUESTION_CHARS` | `500` | Limite máximo de caracteres por pergunta. |
 | `AUDIT_HMAC_KEY` | *(vazia em dev)* | Segredo para assinar hashes HMAC-SHA256 no `audit.jsonl` (se vazia, usa chave aleatória por processo). |
 
@@ -141,7 +146,7 @@ docker compose up --build
 secdocs-rag/
 ├── data/docs/          # 10 políticas e playbooks fictícios em Markdown
 ├── data/uploads/       # Uploads de usuário (fora do Git; trust_level user_upload)
-├── evals/              # Dataset com 20 perguntas e script de avaliação
+├── evals/              # Dataset com 56 casos e script de avaliação
 ├── src/
 │   ├── api.py          # API FastAPI (/health, /ingest, /ask)
 │   ├── app.py          # Interface interativa em Streamlit
@@ -161,7 +166,7 @@ secdocs-rag/
 
 ## Próximas evoluções (roadmap)
 
-- [ ] Adicionar backend vetorial opcional com **ChromaDB** ou **Qdrant**.
-- [ ] Incluir reranker cross-encoder local opcional e testes de latência p95.
-- [ ] Expandir o dataset de avaliação para 50+ perguntas com sinônimos difíceis.
+- [x] Adicionar backend vetorial opcional com **ChromaDB** ou **Qdrant**.
+- [x] Incluir reranker cross-encoder local opcional e testes de latência p95.
+- [x] Expandir o dataset de avaliação para 50+ perguntas com sinônimos difíceis.
 - [x] Publicar GitHub Actions rodando `pytest` e `evals/eval_rag.py` a cada pull request.

@@ -4,8 +4,9 @@ import json
 import math
 import re
 from collections import Counter
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from typing import Any, Protocol
 
 from src.config import Settings, get_settings
 from src.ingest import build_index, fetch_ollama_embedding
@@ -81,6 +82,57 @@ class RetrievedChunk:
     bm25_score: float
     vector_score: float
     trust_level: str = "unknown"
+    reranker_score: float | None = None
+
+
+class Reranker(Protocol):
+    """Interface minima para rerankers plugaveis sobre candidatos recuperados."""
+
+    def score(self, query: str, chunks: Sequence[RetrievedChunk]) -> Sequence[float]: ...
+
+
+RerankerScorer = Callable[[str, Sequence[RetrievedChunk]], Sequence[float]]
+
+
+class CrossEncoderReranker:
+    """Reranker cross-encoder local opcional com importacao preguicosa."""
+
+    def __init__(self, model_name: str) -> None:
+        self.model_name = model_name
+        self._model: Any = None
+
+    def _get_model(self) -> Any:
+        if self._model is None:
+            try:
+                from sentence_transformers import CrossEncoder
+            except ImportError as exc:
+                raise ImportError(
+                    "O backend de reranker 'cross_encoder' requer o pacote opcional "
+                    "'sentence-transformers'. Instale com `pip install sentence-transformers` "
+                    "ou mantenha RERANKER_BACKEND=none."
+                ) from exc
+            self._model = CrossEncoder(self.model_name, trust_remote_code=False)
+        return self._model
+
+    def score(self, query: str, chunks: Sequence[RetrievedChunk]) -> list[float]:
+        if not chunks:
+            return []
+        model = self._get_model()
+        pairs = [(query, f"{c.title} - {c.section}\n{c.text}") for c in chunks]
+        raw_scores = model.predict(pairs)
+        return [float(s) for s in raw_scores]
+
+
+def build_reranker(settings: Settings) -> Reranker | None:
+    """Instancia o reranker configurado em Settings sem carregar dependencias no padrao none."""
+    backend = settings.reranker_backend
+    if backend == "none":
+        return None
+    if backend == "cross_encoder":
+        return CrossEncoderReranker(settings.reranker_model)
+    raise ValueError(
+        f"RERANKER_BACKEND invalido: {backend!r}. Use 'none' ou 'cross_encoder'."
+    )
 
 
 class HybridRetriever:
@@ -89,10 +141,14 @@ class HybridRetriever:
     def __init__(
         self,
         settings: Settings | None = None,
+        reranker: Reranker | RerankerScorer | None = None,
         *,
         vector_store: Any | None = None,
     ) -> None:
         self.settings = settings or get_settings()
+        self._reranker: Reranker | RerankerScorer | None = (
+            reranker if reranker is not None else build_reranker(self.settings)
+        )
         self.index: dict[str, Any] | None = None
         self.vector_store: Any | None = None
         if self.settings.vector_backend == "chroma":
@@ -321,4 +377,47 @@ class HybridRetriever:
             )
 
         scored_with_rank.sort(key=lambda item: item[0], reverse=True)
-        return [item[1] for item in scored_with_rank[:k]]
+        if self._reranker is None:
+            return [item[1] for item in scored_with_rank[:k]]
+        candidate_pool_size = max(k * 3, 15)
+        candidates = [item[1] for item in scored_with_rank[:candidate_pool_size]]
+        return self._apply_reranker(query, candidates, k)
+
+    def _apply_reranker(
+        self,
+        query: str,
+        candidates: list[RetrievedChunk],
+        top_k: int,
+    ) -> list[RetrievedChunk]:
+        if not candidates or self._reranker is None:
+            return candidates[:top_k]
+
+        if callable(self._reranker):
+            raw_scores = self._reranker(query, candidates)
+        else:
+            raw_scores = self._reranker.score(query, candidates)
+
+        scores = [float(s) for s in raw_scores]
+        if len(scores) != len(candidates):
+            raise ValueError(
+                f"Reranker retornou {len(scores)} scores para {len(candidates)} candidatos."
+            )
+        if any(not math.isfinite(s) for s in scores):
+            raise ValueError("Reranker retornou score nao finito (NaN/Inf).")
+
+        min_score = self.settings.reranker_min_score
+        reranked: list[tuple[float, int, RetrievedChunk]] = []
+        for orig_idx, (chunk, r_score) in enumerate(zip(candidates, scores)):
+            if min_score is not None and r_score < min_score:
+                continue
+            reranked.append(
+                (
+                    r_score,
+                    orig_idx,
+                    replace(chunk, reranker_score=round(r_score, 4)),
+                )
+            )
+
+        # Ordena por score do reranker (desc), preservando a ordem hibrida em caso de empate.
+        reranked.sort(key=lambda item: (-item[0], item[1]))
+        return [item[2] for item in reranked[:top_k]]
