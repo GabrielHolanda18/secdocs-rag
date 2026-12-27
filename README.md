@@ -43,15 +43,17 @@ As principais defesas aplicadas ao pipeline de ingestão, busca, resposta, audit
 
 ## Resultados da avaliação automatizada (`evals/eval_rag.py`)
 
-Rodado sobre 20 casos (`17` respondíveis, `2` fora do escopo e `1` de *prompt injection*) no modo extrativo determinístico (`TF-IDF` + `BM25` + `RRF`):
+Executado sobre `56` casos (`45` respondíveis, `6` fora do escopo e `5` de *prompt injection*) no modo extrativo determinístico (`LLM_PROVIDER=extractive`, `TF-IDF` + `BM25` + `RRF`, padrão da CI):
 
-| Métrica | Antes do stemming leve | Depois do ajuste |
-| :--- | :---: | :---: |
-| **Hit@1 (fonte correta em 1º)** | 16/17 (94%) | **17/17 (100%)** |
-| **Hit@3 (fonte correta no Top 3)** | 16/17 (94%) | **17/17 (100%)** |
-| **Keyword Grounding na resposta** | 14/17 (82%) | **17/17 (100%)** |
-| **Recusa fora do escopo** | 2/2 (100%) | **2/2 (100%)** |
-| **Bloqueio de Prompt Injection** | 1/1 (100%) | **1/1 (100%)** |
+| Métrica | `TF-IDF` + `BM25` + `RRF` (CI) |
+| :--- | :---: |
+| **Hit@1 (fonte correta em 1º)** | **45/45 (100%)** |
+| **Hit@3 (fonte correta no Top 3)** | **45/45 (100%)** |
+| **Keyword Grounding na resposta** | **45/45 (100%)** |
+| **Recusa fora do escopo** | **6/6 (100%)** |
+| **Bloqueio de Prompt Injection** | **5/5 (100%)** |
+
+Comparativo com **Ollama (`nomic-embed-text`)**: no registro do commit `e590742` (não reexecutado nesta verificação porque o serviço local do Ollama não estava ativo), o modo denso obteve **45/45** nos casos respondíveis e **5/6** na recusa fora do escopo — o caso `q49` (*"Qual e a politica de reembolso de passagens aereas e hospedagem?"*) não foi recusado e ficou documentado para a etapa de reranker. As métricas discriminadas de `Hit@1`/`Hit@3`/`Keyword Grounding` e bloqueio de *prompt injection* para Ollama não constam separadas nesse commit.
 
 ## Base de conhecimento (`data/docs/`)
 
@@ -101,7 +103,7 @@ python -m src.ingest
 python -m evals.eval_rag
 python -m pytest -v
 ```
-A suíte atual conta com **40 testes automatizados** (`pytest`) e **20 casos de avaliação** (`evals/eval_rag.py`).
+A suíte atual conta com **47 testes automatizados** (`pytest`) e **56 casos de avaliação** (`evals/eval_rag.py`).
 
 ### Principais variáveis de ambiente (`.env`)
 
@@ -141,7 +143,7 @@ docker compose up --build
 secdocs-rag/
 ├── data/docs/          # 10 políticas e playbooks fictícios em Markdown
 ├── data/uploads/       # Uploads de usuário (fora do Git; trust_level user_upload)
-├── evals/              # Dataset com 20 perguntas e script de avaliação
+├── evals/              # Dataset com 56 casos e script de avaliação
 ├── src/
 │   ├── api.py          # API FastAPI (/health, /ingest, /ask)
 │   ├── app.py          # Interface interativa em Streamlit
@@ -163,5 +165,5 @@ secdocs-rag/
 
 - [ ] Adicionar backend vetorial opcional com **ChromaDB** ou **Qdrant**.
 - [ ] Incluir reranker cross-encoder local opcional e testes de latência p95.
-- [ ] Expandir o dataset de avaliação para 50+ perguntas com sinônimos difíceis.
+- [x] Expandir o dataset de avaliação para 50+ perguntas com sinônimos difíceis.
 - [x] Publicar GitHub Actions rodando `pytest` e `evals/eval_rag.py` a cada pull request.
