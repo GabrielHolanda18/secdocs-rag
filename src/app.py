@@ -145,7 +145,7 @@ def _collect_reindex_feedback(cfg, rag: SecDocsRAG, prefix_msg: str = "") -> lis
     try:
         with st.spinner("Reindexando documentos..."):
             stats = build_index(cfg)
-    except (DocumentValidationError, OSError) as exc:
+    except (DocumentValidationError, ImportError, OSError) as exc:
         write_reindex_event(cfg.audit_log_path, success=False, reason=type(exc).__name__)
         messages.append(("error", f"Não foi possível reindexar: {exc}"))
         return messages
@@ -238,7 +238,7 @@ with st.sidebar:
                     reserved_dir=cfg.docs_dir,
                     audit_log_path=cfg.audit_log_path,
                 )
-            except (DocumentValidationError, OSError) as exc:
+            except (DocumentValidationError, ImportError, OSError) as exc:
                 errors.append(f"{safe_name}: {exc}")
                 continue
             saved.append(safe_name)

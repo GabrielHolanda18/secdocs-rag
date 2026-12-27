@@ -519,8 +519,19 @@ def _list_document_files(directory: Path) -> list[Path]:
     )
 
 
-def build_index(settings: Settings | None = None) -> dict[str, Any]:
+def build_index(
+    settings: Settings | None = None,
+    *,
+    vector_store: Any | None = None,
+) -> dict[str, Any]:
     cfg = settings or get_settings()
+    chroma_store: Any | None = None
+    if cfg.vector_backend == "chroma":
+        from src.vector_store import ChromaVectorStore
+
+        chroma_store = vector_store or ChromaVectorStore.from_settings(cfg)
+        chroma_store.ensure_ready()
+
     docs_dir: Path = cfg.docs_dir
     if not docs_dir.exists():
         raise FileNotFoundError(f"Diretorio de documentos nao encontrado: {docs_dir}")
@@ -599,6 +610,11 @@ def build_index(settings: Settings | None = None) -> dict[str, Any]:
         "skipped_files": skipped_files,
     }
 
+    if chroma_store is not None:
+        chroma_store.upsert_chunks(all_chunks)
+        keep_ids = {str(c["chunk_id"]) for c in all_chunks}
+        chroma_store.delete_stale_ids(keep_ids)
+
     cfg.index_path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(index_data, ensure_ascii=False, indent=2)
     tmp_path: Path | None = None
@@ -619,6 +635,7 @@ def build_index(settings: Settings | None = None) -> dict[str, Any]:
             tmp_path.unlink(missing_ok=True)
     return {
         "embedding_provider": embedding_provider_used,
+        "vector_backend": cfg.vector_backend,
         "doc_count": len(indexed_files),
         "chunk_count": len(all_chunks),
         "official_doc_count": indexed_by_trust[OFFICIAL_TRUST_LEVEL],

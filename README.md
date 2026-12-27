@@ -166,7 +166,7 @@ secdocs-rag/
 
 ## Próximas evoluções (roadmap)
 
-- [ ] Adicionar backend vetorial opcional com **ChromaDB** ou **Qdrant**.
+- [x] Adicionar backend vetorial opcional com **ChromaDB** ou **Qdrant**.
 - [x] Incluir reranker cross-encoder local opcional e testes de latência p95.
 - [x] Expandir o dataset de avaliação para 50+ perguntas com sinônimos difíceis.
 - [x] Publicar GitHub Actions rodando `pytest` e `evals/eval_rag.py` a cada pull request.
