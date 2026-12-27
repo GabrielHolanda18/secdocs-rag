@@ -76,7 +76,8 @@ def test_cross_encoder_reranker_uses_lazy_loaded_model_and_caches_it(monkeypatch
     seen_pairs: list[list[tuple[str, str]]] = []
 
     class _FakeCrossEncoder:
-        def __init__(self, model_name: str) -> None:
+        def __init__(self, model_name: str, *, trust_remote_code: bool = False) -> None:
+            assert trust_remote_code is False
             created_models.append(model_name)
 
         def predict(self, pairs: list[tuple[str, str]]) -> list[float]:
