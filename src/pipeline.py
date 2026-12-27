@@ -106,11 +106,20 @@ class SecDocsRAG:
                 citations=[],
             )
 
+        if top is not None and top.reranker_score is not None:
+            gate_score = max(c.score for c in chunks)
+            gate_bm25 = max(c.bm25_score for c in chunks)
+            gate_vector = max(c.vector_score for c in chunks)
+        else:
+            gate_score = top_score
+            gate_bm25 = top.bm25_score if top else None
+            gate_vector = top.vector_score if top else None
+
         evidence_check = check_evidence_gate(
-            top_score,
+            gate_score,
             self.settings.min_confidence_score,
-            bm25_score=top.bm25_score if top else None,
-            vector_score=top.vector_score if top else None,
+            bm25_score=gate_bm25,
+            vector_score=gate_vector,
             min_bm25=self.settings.min_bm25_score,
             min_vector=self.settings.min_vector_score,
         )

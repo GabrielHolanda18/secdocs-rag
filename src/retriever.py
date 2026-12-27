@@ -111,7 +111,7 @@ class CrossEncoderReranker:
                     "'sentence-transformers'. Instale com `pip install sentence-transformers` "
                     "ou mantenha RERANKER_BACKEND=none."
                 ) from exc
-            self._model = CrossEncoder(self.model_name)
+            self._model = CrossEncoder(self.model_name, trust_remote_code=False)
         return self._model
 
     def score(self, query: str, chunks: Sequence[RetrievedChunk]) -> list[float]:
@@ -328,6 +328,8 @@ class HybridRetriever:
             raise ValueError(
                 f"Reranker retornou {len(scores)} scores para {len(candidates)} candidatos."
             )
+        if any(not math.isfinite(s) for s in scores):
+            raise ValueError("Reranker retornou score nao finito (NaN/Inf).")
 
         min_score = self.settings.reranker_min_score
         reranked: list[tuple[float, int, RetrievedChunk]] = []

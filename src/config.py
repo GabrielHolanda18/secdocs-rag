@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,7 +26,19 @@ def _parse_optional_float(value: str | None) -> float | None:
     cleaned = value.strip()
     if not cleaned:
         return None
-    return float(cleaned)
+    parsed = float(cleaned)
+    if not math.isfinite(parsed):
+        raise ValueError(f"Valor numerico deve ser finito, recebido: {value!r}.")
+    return parsed
+
+
+def _validate_reranker_model(model_name: str) -> str:
+    cleaned = (model_name or DEFAULT_RERANKER_MODEL).strip() or DEFAULT_RERANKER_MODEL
+    if "\x00" in cleaned or cleaned.startswith(("\\\\", "//")):
+        raise ValueError(f"RERANKER_MODEL invalido: {model_name!r}.")
+    if ".." in Path(cleaned).parts:
+        raise ValueError(f"RERANKER_MODEL nao pode conter '..': {model_name!r}.")
+    return cleaned
 
 
 @dataclass(frozen=True)
@@ -65,6 +78,11 @@ class Settings:
                 f"RERANKER_BACKEND invalido: {self.reranker_backend!r}. Use um de: {valid}."
             )
         object.__setattr__(self, "reranker_backend", normalized)
+        object.__setattr__(self, "reranker_model", _validate_reranker_model(self.reranker_model))
+        if self.reranker_min_score is not None and not math.isfinite(self.reranker_min_score):
+            raise ValueError(
+                f"RERANKER_MIN_SCORE deve ser finito, recebido: {self.reranker_min_score!r}."
+            )
 
 
 def get_settings() -> Settings:

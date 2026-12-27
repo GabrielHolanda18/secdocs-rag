@@ -200,7 +200,11 @@ def test_compute_percentile_p95_edge_cases_and_values() -> None:
         compute_percentile([1.0, 2.0], 101.0)
 
 
-def test_eval_rag_reports_latency_p95_and_zero_failures() -> None:
+def test_eval_rag_reports_latency_p95_and_zero_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "tfidf")
+    monkeypatch.setenv("RERANKER_BACKEND", "none")
     report = run_evaluation()
     assert report["failures"] == []
     assert isinstance(report["latency_p95_ms"], float)
@@ -208,3 +212,32 @@ def test_eval_rag_reports_latency_p95_and_zero_failures() -> None:
     assert isinstance(report["latency_avg_ms"], float)
     assert isinstance(report["latency_max_ms"], float)
     assert 0.0 <= report["latency_p50_ms"] <= report["latency_p95_ms"] <= report["latency_max_ms"]
+
+
+def test_reranker_promoted_pool_candidate_passes_evidence_gate() -> None:
+    cfg = replace(get_settings(), reranker_backend="none", reranker_min_score=0.5)
+    question = "Qual o comprimento minimo de senha para administrador?"
+    base_chunks = HybridRetriever(settings=cfg).search(question, top_k=15)
+    weak_candidate = next(
+        c for c in base_chunks if c.bm25_score < cfg.min_bm25_score and c.vector_score < cfg.min_vector_score
+    )
+
+    def promote_weak(_query: str, chunks: Sequence[RetrievedChunk]) -> list[float]:
+        return [9.0 if c.chunk_id == weak_candidate.chunk_id else 1.0 for c in chunks]
+
+    res = SecDocsRAG(settings=cfg, write_audit=False, reranker=promote_weak).ask(question, top_k=5)
+    assert not res.refused
+    assert res.citations[0].chunk_id == weak_candidate.chunk_id
+
+
+def test_config_rejects_non_finite_reranker_min_score_and_unsafe_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RERANKER_MIN_SCORE", "nan")
+    with pytest.raises(ValueError, match="finito"):
+        get_settings()
+
+    monkeypatch.delenv("RERANKER_MIN_SCORE", raising=False)
+    monkeypatch.setenv("RERANKER_MODEL", "../evil-model")
+    with pytest.raises(ValueError, match="RERANKER_MODEL"):
+        get_settings()
