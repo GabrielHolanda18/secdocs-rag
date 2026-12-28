@@ -104,7 +104,7 @@ python -m src.ingest
 python -m evals.eval_rag
 python -m pytest -v
 ```
-A suíte atual conta com **69 testes automatizados** (`pytest`, distribuídos em `tests/test_rag.py`, `tests/test_reranker.py` e `tests/test_vector_store.py`) e **56 casos de avaliação** (`evals/eval_rag.py`, isolados automaticamente de `.env` e uploads locais).
+A suíte atual conta com **69 testes automatizados** (`pytest`, distribuídos em `tests/test_rag.py`, `tests/test_reranker.py` e `tests/test_vector_store.py`) e **56 casos de avaliação** (`evals/eval_rag.py`, isolados automaticamente de uploads locais e dos backends do `.env`).
 
 ### 3.1 (Opcional) Ativar ChromaDB e Reranker cross-encoder
 Os dois recursos vêm desligados por padrão (`VECTOR_BACKEND=local` e `RERANKER_BACKEND=none`) para manter o projeto leve e o CI rápido. Para testar localmente:
@@ -199,11 +199,13 @@ Principais marcos entregues via Pull Requests com CI obrigatório (`test-and-eva
 3. **Performance e UX (PR #4):** otimização dos embeddings locais no Ollama em lote (`/api/embed`, cliente HTTP persistente e `127.0.0.1`), reduzindo a reindexação de `~8 min` para `4,6 s`, calibração de `DENSE_COSINE_BASELINE=0.58` e polimento visual no Streamlit.
 4. **Avaliação expandida (PRs #5 e #8):** dataset ampliado de `20` para `56` casos (`45` respondíveis com sinônimos PT-BR, `6` fora do escopo e `5` de *prompt injection*).
 5. **Reranker + Latência p95 e ChromaDB (PRs #6 e #7):** adição do reranker cross-encoder opcional (`trust_remote_code=False`), medição de latência `p50`/`p95`/`max` nos evals e adaptador vetorial opcional com ChromaDB (telemetria desativada e preservação de `trust_level`).
-6. **Isolamento de evals e configuração em runtime (PR #9):** `evals/eval_rag.py` isolado de uploads locais e `.env`, e `Settings` lendo variáveis de ambiente em tempo de execução (`69 passed`).
+6. **Isolamento de evals e configuração em runtime (PR #9):** `evals/eval_rag.py` isolado de uploads locais e dos backends do `.env`, e `Settings` lendo variáveis de ambiente em tempo de execução (`69 passed`).
 
 ## Roadmap concluído
 
-- [x] Adicionar backend vetorial opcional com **ChromaDB** ou **Qdrant**.
-- [x] Incluir reranker cross-encoder local opcional e testes de latência p95.
-- [x] Expandir o dataset de avaliação para 50+ perguntas com sinônimos difíceis.
-- [x] Publicar GitHub Actions rodando `pytest` e `evals/eval_rag.py` a cada pull request.
+| Entrega | Status | Referência |
+| :--- | :---: | :---: |
+| Backend vetorial opcional com **ChromaDB** (`VECTOR_BACKEND=chroma`) | ✅ Concluído | [PR #7](https://github.com/GabrielHolanda18/secdocs-rag/pull/7) |
+| Reranker **cross-encoder** local opcional + métricas de latência **p95** | ✅ Concluído | [PR #6](https://github.com/GabrielHolanda18/secdocs-rag/pull/6) |
+| Dataset de avaliação expandido para **56 casos** com sinônimos PT-BR | ✅ Concluído | [PR #5](https://github.com/GabrielHolanda18/secdocs-rag/pull/5) · [PR #8](https://github.com/GabrielHolanda18/secdocs-rag/pull/8) |
+| GitHub Actions (`pytest` + `evals/eval_rag.py`) obrigatório a cada PR | ✅ Concluído | [`ci.yml`](.github/workflows/ci.yml) |
