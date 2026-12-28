@@ -3,3 +3,6 @@ primaryColor = "#2563eb"
 
 [client]
 toolbarMode = "minimal"
+
+[server]
+maxUploadSize = 10
