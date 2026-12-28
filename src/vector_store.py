@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,20 @@ def _import_chromadb() -> Any:
             "VECTOR_BACKEND=chroma requer a dependencia opcional 'chromadb'. "
             "Instale com 'pip install chromadb' ou use VECTOR_BACKEND=local."
         ) from exc
+
+
+_DIMENSION_MISMATCH_RE = re.compile(
+    r"expecting embedding with dimension of \d+, got \d+",
+    re.IGNORECASE,
+)
+
+
+def _is_embedding_dimension_mismatch(exc: Exception) -> bool:
+    """Identifica erro de dimensao de embedding no Chroma sem importacao ansiosa."""
+    if type(exc).__name__ not in {"InvalidArgumentError", "InvalidDimensionException", "ValueError"}:
+        return False
+    msg = str(exc)
+    return bool(_DIMENSION_MISMATCH_RE.search(msg)) or "embedding dimension" in msg.lower()
 
 
 def _distance_to_similarity(distance: float | None) -> float:
@@ -157,9 +172,21 @@ class ChromaVectorStore:
             "metadatas": metadatas,
         }
         if has_all_dense and len(embeddings) == len(chunks):
+            dims = {len(vec) for vec in embeddings}
+            if len(dims) > 1:
+                raise ValueError(
+                    f"Lote de chunks contem dimensoes de embedding inconsistentes: {sorted(dims)}."
+                )
             kwargs["embeddings"] = embeddings
 
-        collection.upsert(**kwargs)
+        try:
+            collection.upsert(**kwargs)
+        except Exception as exc:
+            if not _is_embedding_dimension_mismatch(exc):
+                raise
+            self.reset()
+            collection = self._get_collection()
+            collection.upsert(**kwargs)
         return len(ids)
 
     def search(
