@@ -1,6 +1,7 @@
 # SecDocs RAG
 
 [![CI](https://github.com/GabrielHolanda18/secdocs-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/GabrielHolanda18/secdocs-rag/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Assistente auditável de políticas e playbooks de segurança da informação construído em Python com **busca híbrida (BM25 + vetores)**, **guardrails contra prompt injection**, **recusa segura por limiar de confiança**, **citações verificáveis** e **bateria automatizada de avaliação (evals)**.
 
@@ -209,3 +210,7 @@ Principais marcos entregues via Pull Requests com CI obrigatório (`test-and-eva
 | Reranker **cross-encoder** local opcional + métricas de latência **p95** | ✅ Concluído | [PR #6](https://github.com/GabrielHolanda18/secdocs-rag/pull/6) |
 | Dataset de avaliação expandido para **56 casos** com sinônimos PT-BR | ✅ Concluído | [PR #5](https://github.com/GabrielHolanda18/secdocs-rag/pull/5) · [PR #8](https://github.com/GabrielHolanda18/secdocs-rag/pull/8) |
 | GitHub Actions (`pytest` + `evals/eval_rag.py`) obrigatório a cada PR | ✅ Concluído | [`ci.yml`](.github/workflows/ci.yml) |
+
+## Licença
+
+Distribuído sob a licença **MIT**. Veja o arquivo [LICENSE](LICENSE) para mais detalhes.
