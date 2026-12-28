@@ -46,8 +46,13 @@ def run_evaluation(
             eval_settings = replace(
                 get_settings(),
                 llm_provider="extractive",
+                embedding_provider="tfidf",
+                vector_backend="local",
+                reranker_backend="none",
+                reranker_min_score=None,
                 uploads_dir=empty_uploads,
                 index_path=tmp_path / "secdocs_index.json",
+                chroma_persist_dir=tmp_path / "chroma",
             )
         else:
             eval_settings = replace(settings, llm_provider="extractive")

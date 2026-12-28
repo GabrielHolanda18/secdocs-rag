@@ -275,13 +275,17 @@ def test_run_evaluation_isolates_uploads_and_index_by_default(
         encoding="utf-8",
     )
     custom_index = tmp_path / "do_not_use_index.json"
-    monkeypatch.setenv("EMBEDDING_PROVIDER", "tfidf")
-    monkeypatch.setenv("VECTOR_BACKEND", "local")
-    monkeypatch.setenv("RERANKER_BACKEND", "none")
+    custom_chroma = tmp_path / "do_not_use_chroma"
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setenv("VECTOR_BACKEND", "chroma")
+    monkeypatch.setenv("RERANKER_BACKEND", "cross_encoder")
+    monkeypatch.setenv("RERANKER_MIN_SCORE", "9.9")
     monkeypatch.setenv("UPLOADS_DIR", str(noisy_uploads))
     monkeypatch.setenv("INDEX_PATH", str(custom_index))
+    monkeypatch.setenv("CHROMA_PERSIST_DIR", str(custom_chroma))
 
     report = run_evaluation()
     assert report["failures"] == []
     assert report["out_of_scope_refusal"] == "6/6 (100%)"
     assert not custom_index.exists()
+    assert not custom_chroma.exists()
