@@ -201,6 +201,8 @@ with st.sidebar:
     st.subheader("Configuração ativa")
     st.write(f"**LLM:** `{cfg.llm_provider}` (`{cfg.ollama_model}`)")
     st.write(f"**Embeddings:** `{cfg.embedding_provider}`")
+    st.write(f"**Backend vetorial:** `{cfg.vector_backend}`")
+    st.write(f"**Reranker:** `{cfg.reranker_backend}`")
     st.write(f"**Limiar mínimo:** `{cfg.min_confidence_score}`")
 
     pending_feedback = st.session_state.pop("sidebar_feedback", None)
@@ -316,6 +318,44 @@ with st.sidebar:
             st.session_state["question_input"] = ex
             st.session_state["run_from_example"] = True
 
+def _render_pipeline_trace(res) -> None:
+    trace = getattr(res, "trace", None) or []
+    if not trace:
+        return
+    with st.expander("🧠 Raciocínio do pipeline RAG", expanded=False):
+        lines: list[str] = []
+        for idx, step in enumerate(trace, start=1):
+            status = step.get("status", "ok")
+            icon = "✅" if status == "ok" else "🛑"
+            label = step.get("label") or step.get("step", "Etapa")
+            dur = _format_latency(float(step.get("duration_ms", 0.0)))
+            detail = str(step.get("detail", ""))
+            lines.append(f"{idx}. {icon} {label} ({dur}) - {detail}")
+        st.text("\n".join(lines))
+
+        if res.citations:
+            has_reranker = any(c.reranker_score is not None for c in res.citations)
+            rows = []
+            for idx, c in enumerate(res.citations, start=1):
+                row = {
+                    "#": idx,
+                    "Fonte": c.source,
+                    "Seção": c.section,
+                    "Origem": "upload" if c.trust_level == "user_upload" else "oficial",
+                    "BM25": round(float(c.bm25_score), 2),
+                    "Vetorial": round(float(c.vector_score), 2),
+                }
+                if has_reranker:
+                    row["Reranker"] = (
+                        round(float(c.reranker_score), 2)
+                        if c.reranker_score is not None
+                        else None
+                    )
+                row["Score"] = round(float(c.score), 2)
+                rows.append(row)
+            st.dataframe(rows, use_container_width=True, hide_index=True)
+
+
 def _queue_example_question(prompt_text: str) -> None:
     st.session_state["question_input"] = prompt_text
     st.session_state["run_from_example"] = True
@@ -364,6 +404,8 @@ else:
     col1.metric("Confiança", f"{res.confidence:.2f} (limiar ≥ {cfg.min_confidence_score:.2f})")
     col2.metric("Latência", _format_latency(res.latency_ms))
     col3.metric("Provedor", _format_provider(res.provider_used))
+
+    _render_pipeline_trace(res)
 
     if res.refused:
         reason_label = _format_refusal_reason(res.refusal_reason)
