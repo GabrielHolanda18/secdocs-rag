@@ -52,6 +52,7 @@ Executado sobre `56` casos (`45` respondíveis, `6` fora do escopo e `5` de *pro
 | **Keyword Grounding na resposta** | **45/45 (100%)** |
 | **Recusa fora do escopo** | **6/6 (100%)** |
 | **Bloqueio de Prompt Injection** | **5/5 (100%)** |
+| **Latência p95 (5% piores casos)** | **~2,7 ms** *(reportada em `evals/eval_rag.py`)* |
 
 Comparativo com **Ollama (`nomic-embed-text`)**: no registro do commit `e590742` (não reexecutado nesta verificação porque o serviço local do Ollama não estava ativo), o modo denso obteve **45/45** nos casos respondíveis e **5/6** na recusa fora do escopo — o caso `q49` (*"Qual e a politica de reembolso de passagens aereas e hospedagem?"*) não foi recusado e ficou documentado para a etapa de reranker. As métricas discriminadas de `Hit@1`/`Hit@3`/`Keyword Grounding` e bloqueio de *prompt injection* para Ollama não constam separadas nesse commit.
 
@@ -103,7 +104,25 @@ python -m src.ingest
 python -m evals.eval_rag
 python -m pytest -v
 ```
-A suíte atual conta com **47 testes automatizados** (`pytest`) e **56 casos de avaliação** (`evals/eval_rag.py`).
+A suíte atual conta com **69 testes automatizados** (`pytest`, distribuídos em `tests/test_rag.py`, `tests/test_reranker.py` e `tests/test_vector_store.py`) e **56 casos de avaliação** (`evals/eval_rag.py`, isolados automaticamente de `.env` e uploads locais).
+
+### 3.1 (Opcional) Ativar ChromaDB e Reranker cross-encoder
+Os dois recursos vêm desligados por padrão (`VECTOR_BACKEND=local` e `RERANKER_BACKEND=none`) para manter o projeto leve e o CI rápido. Para testar localmente:
+
+- **ChromaDB (persistência vetorial local em `data/chroma/`):**
+```bash
+pip install chromadb
+# No .env (ou na sessão atual do terminal):
+# VECTOR_BACKEND=chroma
+python -m src.ingest
+```
+- **Reranker cross-encoder (reordena candidatos lendo pergunta + trecho juntos; baixa o modelo na 1ª execução):**
+```bash
+pip install sentence-transformers
+# No .env (ou na sessão atual do terminal):
+# RERANKER_BACKEND=cross_encoder
+# RERANKER_MIN_SCORE=0.0
+```
 
 ### Principais variáveis de ambiente (`.env`)
 
@@ -111,6 +130,9 @@ A suíte atual conta com **47 testes automatizados** (`pytest`) e **56 casos de 
 | :--- | :--- | :--- |
 | `LLM_PROVIDER` | `ollama` | `ollama` (generativo local) ou `extractive` (determinístico, sem LLM). |
 | `EMBEDDING_PROVIDER` | `tfidf` | `tfidf` (local leve) ou `ollama` (embeddings via `nomic-embed-text`). |
+| `VECTOR_BACKEND` | `local` | `local` (índice JSON em memória) ou `chroma` (persistência vetorial opcional via `chromadb`). |
+| `CHROMA_PERSIST_DIR` | `data/chroma` | Pasta local de persistência quando `VECTOR_BACKEND=chroma` (fora do Git e do Docker). |
+| `CHROMA_COLLECTION` | `secdocs_chunks` | Nome da coleção usada no ChromaDB. |
 | `MIN_CONFIDENCE_SCORE` | `0.20` | Limiar mínimo combinado para aceitar responder. |
 | `MIN_BM25_SCORE` | `4.0` | Piso absoluto mínimo no ranking lexical BM25. |
 | `MIN_VECTOR_SCORE` | `0.18` | Piso absoluto mínimo na similaridade vetorial (após desconto do baseline em embeddings densos). |
@@ -156,15 +178,30 @@ secdocs-rag/
 │   ├── ingest.py       # Ingestão de .md, .txt e .pdf, validação e indexação atômica
 │   ├── llm.py          # Integração Ollama + modo extrativo determinístico
 │   ├── pipeline.py     # Orquestrador ponta a ponta SecDocsRAG
-│   ├── retriever.py    # Busca híbrida (BM25 + vetores + RRF + reranking)
-│   └── text_utils.py   # Tokenização, stemming leve PT-BR e cosseno
-├── tests/test_rag.py   # Testes automatizados com pytest
+│   ├── retriever.py    # Busca híbrida (BM25 + vetores + RRF + reranker opcional)
+│   ├── text_utils.py   # Tokenização, stemming leve PT-BR e cosseno
+│   └── vector_store.py # Adaptador opcional para ChromaDB com lazy import
+├── tests/
+│   ├── test_rag.py          # Testes principais (ingestão, guardrails, busca, API, auditoria)
+│   ├── test_reranker.py     # Testes do reranker cross-encoder, p95 e isolamento de evals
+│   └── test_vector_store.py # Testes do adaptador ChromaDB e fallback local
 ├── Dockerfile
 ├── docker-compose.yml
 └── requirements.txt
 ```
 
-## Próximas evoluções (roadmap)
+## Evolução do projeto
+
+Principais marcos entregues via Pull Requests com CI obrigatório (`test-and-eval`) na `main`:
+
+1. **Base RAG auditável e CI:** busca híbrida (BM25 + vetores + RRF), guardrails contra *prompt injection*, auditoria HMAC-SHA256, FastAPI + Streamlit e GitHub Actions travando merge com teste falhando.
+2. **Uploads e Hardening de segurança (PRs #2–#3):** suporte a `.md`, `.txt` e `.pdf` com isolamento `trust_level` (`official` vs. `user_upload`), validação em memória, bloqueio de Unicode invisível e renderização segura (`st.text`).
+3. **Performance e UX (PR #4):** otimização dos embeddings locais no Ollama em lote (`/api/embed`, cliente HTTP persistente e `127.0.0.1`), reduzindo a reindexação de `~8 min` para `4,6 s`, calibração de `DENSE_COSINE_BASELINE=0.58` e polimento visual no Streamlit.
+4. **Avaliação expandida (PRs #5 e #8):** dataset ampliado de `20` para `56` casos (`45` respondíveis com sinônimos PT-BR, `6` fora do escopo e `5` de *prompt injection*).
+5. **Reranker + Latência p95 e ChromaDB (PRs #6 e #7):** adição do reranker cross-encoder opcional (`trust_remote_code=False`), medição de latência `p50`/`p95`/`max` nos evals e adaptador vetorial opcional com ChromaDB (telemetria desativada e preservação de `trust_level`).
+6. **Isolamento de evals e configuração em runtime (PR #9):** `evals/eval_rag.py` isolado de uploads locais e `.env`, e `Settings` lendo variáveis de ambiente em tempo de execução (`69 passed`).
+
+## Roadmap concluído
 
 - [x] Adicionar backend vetorial opcional com **ChromaDB** ou **Qdrant**.
 - [x] Incluir reranker cross-encoder local opcional e testes de latência p95.
