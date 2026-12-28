@@ -4,6 +4,7 @@ import sys
 import types
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -242,3 +243,49 @@ def test_config_rejects_non_finite_reranker_min_score_and_unsafe_model(
     monkeypatch.setenv("RERANKER_MODEL", "../evil-model")
     with pytest.raises(ValueError, match="RERANKER_MODEL"):
         get_settings()
+
+
+def test_get_settings_reads_env_at_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    runtime_index = tmp_path / "runtime_index.json"
+    runtime_uploads = tmp_path / "runtime_uploads"
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "tfidf")
+    monkeypatch.setenv("INDEX_PATH", str(runtime_index))
+    monkeypatch.setenv("UPLOADS_DIR", str(runtime_uploads))
+
+    cfg = get_settings()
+    assert cfg.embedding_provider == "tfidf"
+    assert cfg.index_path == runtime_index
+    assert cfg.uploads_dir == runtime_uploads
+
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+    assert get_settings().embedding_provider == "ollama"
+
+
+def test_run_evaluation_isolates_uploads_and_index_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    noisy_uploads = tmp_path / "uploads"
+    noisy_uploads.mkdir()
+    (noisy_uploads / "ruido_local.txt").write_text(
+        ("politica geral numero 11 e geometria espacial " * 20).strip(),
+        encoding="utf-8",
+    )
+    custom_index = tmp_path / "do_not_use_index.json"
+    custom_chroma = tmp_path / "do_not_use_chroma"
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setenv("VECTOR_BACKEND", "chroma")
+    monkeypatch.setenv("RERANKER_BACKEND", "cross_encoder")
+    monkeypatch.setenv("RERANKER_MIN_SCORE", "9.9")
+    monkeypatch.setenv("UPLOADS_DIR", str(noisy_uploads))
+    monkeypatch.setenv("INDEX_PATH", str(custom_index))
+    monkeypatch.setenv("CHROMA_PERSIST_DIR", str(custom_chroma))
+
+    report = run_evaluation()
+    assert report["failures"] == []
+    assert report["out_of_scope_refusal"] == "6/6 (100%)"
+    assert not custom_index.exists()
+    assert not custom_chroma.exists()

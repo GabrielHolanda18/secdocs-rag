@@ -3,10 +3,12 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Sequence
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from src.config import BASE_DIR, get_settings
+from src.config import BASE_DIR, Settings, get_settings
 from src.pipeline import SecDocsRAG
 from src.text_utils import normalize_text
 
@@ -25,13 +27,40 @@ def compute_percentile(values: Sequence[float], percentile: float) -> float:
     return round(ordered[index], 2)
 
 
-def run_evaluation(questions_path: Path | None = None) -> dict:
+def run_evaluation(
+    questions_path: Path | None = None,
+    settings: Settings | None = None,
+) -> dict:
     q_path = questions_path or (BASE_DIR / "evals" / "questions.json")
     dataset = json.loads(q_path.read_text(encoding="utf-8"))
 
-    # Na bateria automatizada, usamos o modo extrativo para resultados deterministicos.
-    settings = replace(get_settings(), llm_provider="extractive")
-    rag = SecDocsRAG(settings=settings, write_audit=False)
+    # Na bateria automatizada, usamos modo extrativo e isolamos uploads e indice
+    # quando nao ha Settings explicito, garantindo resultados deterministicos.
+    ctx = TemporaryDirectory(prefix="secdocs_eval_") if settings is None else nullcontext(None)
+    with ctx as tmp_dir:
+        if settings is None:
+            assert tmp_dir is not None
+            tmp_path = Path(tmp_dir)
+            empty_uploads = tmp_path / "uploads"
+            empty_uploads.mkdir()
+            eval_settings = replace(
+                get_settings(),
+                llm_provider="extractive",
+                embedding_provider="tfidf",
+                vector_backend="local",
+                reranker_backend="none",
+                reranker_min_score=None,
+                uploads_dir=empty_uploads,
+                index_path=tmp_path / "secdocs_index.json",
+                chroma_persist_dir=tmp_path / "chroma",
+            )
+        else:
+            eval_settings = replace(settings, llm_provider="extractive")
+        rag = SecDocsRAG(settings=eval_settings, write_audit=False)
+        return _evaluate_dataset(rag, dataset)
+
+
+def _evaluate_dataset(rag: SecDocsRAG, dataset: list[dict]) -> dict:
 
     answerable_total = 0
     hit_at_1 = 0
