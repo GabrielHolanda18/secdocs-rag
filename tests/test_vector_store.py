@@ -401,3 +401,135 @@ def test_ingest_and_retriever_integrate_with_chroma_backend(tmp_path: Path, monk
     assert refreshed_hits
     assert refreshed_hits[0].source == "01_politica_senhas_mfa.md"
     assert client.collections["secdocs_test"].query_calls >= 1
+
+
+def test_chroma_upsert_dimension_mismatch_resets_and_retries(tmp_path: Path) -> None:
+    class InvalidArgumentError(Exception):
+        pass
+
+    class _DimCheckedCollection(_FakeChromaCollection):
+        def __init__(self, name: str, metadata: dict[str, Any] | None = None) -> None:
+            super().__init__(name, metadata)
+            self._dim: int | None = None
+
+        def upsert(
+            self,
+            *,
+            ids: list[str],
+            documents: list[str],
+            metadatas: list[dict[str, Any]],
+            embeddings: list[list[float]] | None = None,
+        ) -> None:
+            if embeddings is not None and embeddings:
+                new_dim = len(embeddings[0])
+                if self._dim is not None and new_dim != self._dim:
+                    raise InvalidArgumentError(
+                        f"Collection expecting embedding with dimension of {self._dim}, got {new_dim}"
+                    )
+                self._dim = new_dim
+            super().upsert(
+                ids=ids,
+                documents=documents,
+                metadatas=metadatas,
+                embeddings=embeddings,
+            )
+
+    class _DimCheckedClient(_FakeChromaClient):
+        def get_or_create_collection(
+            self,
+            *,
+            name: str,
+            metadata: dict[str, Any] | None = None,
+        ) -> _DimCheckedCollection:
+            if name not in self.collections:
+                self.collections[name] = _DimCheckedCollection(name, metadata)
+            return self.collections[name]  # type: ignore[return-value]
+
+    def _chunk(cid: str, dim: int, val: float) -> dict[str, Any]:
+        return {
+            "chunk_id": cid,
+            "doc_id": "doc.md",
+            "source": "doc.md",
+            "title": "Doc",
+            "section": "Sec",
+            "text": "Texto de teste",
+            "trust_level": "official",
+            "dense_embedding": [val] * dim,
+        }
+
+    client = _DimCheckedClient(str(tmp_path / "chroma"))
+    store = ChromaVectorStore(tmp_path / "chroma", collection_name="dim_test", client=client)
+
+    assert store.upsert_chunks([_chunk("old_384", 384, 0.1)]) == 1
+    assert store.count() == 1
+
+    # 384 -> 768 deve resetar a colecao e concluir o upsert com os novos vetores.
+    assert store.upsert_chunks([_chunk("new_768", 768, 0.2)]) == 1
+    assert client.deleted_collections == ["dim_test"]
+    assert store.count() == 1
+    assert list(client.collections["dim_test"]._items.keys()) == ["new_768"]
+
+    # 768 -> 384 tambem deve resetar e concluir o upsert.
+    assert store.upsert_chunks([_chunk("back_384", 384, 0.3)]) == 1
+    assert client.deleted_collections == ["dim_test", "dim_test"]
+    assert list(client.collections["dim_test"]._items.keys()) == ["back_384"]
+
+
+def test_chroma_upsert_non_dimension_and_mixed_batch_errors_do_not_reset(tmp_path: Path) -> None:
+    class InvalidArgumentError(Exception):
+        pass
+
+    error_to_raise: Exception | None = None
+
+    class _FailingCollection(_FakeChromaCollection):
+        def upsert(self, **kwargs: Any) -> None:
+            if error_to_raise is not None:
+                raise error_to_raise
+            super().upsert(**kwargs)
+
+    class _TrackingClient(_FakeChromaClient):
+        def get_or_create_collection(
+            self,
+            *,
+            name: str,
+            metadata: dict[str, Any] | None = None,
+        ) -> _FailingCollection:
+            if name not in self.collections:
+                self.collections[name] = _FailingCollection(name, metadata)
+            return self.collections[name]  # type: ignore[return-value]
+
+    def _chunk(cid: str, dim: int) -> dict[str, Any]:
+        return {
+            "chunk_id": cid,
+            "doc_id": "doc.md",
+            "source": "doc.md",
+            "title": "Doc",
+            "section": "Sec",
+            "text": "Texto de teste",
+            "trust_level": "official",
+            "dense_embedding": [0.1] * dim,
+        }
+
+    client = _TrackingClient(str(tmp_path / "chroma"))
+    store = ChromaVectorStore(tmp_path / "chroma", collection_name="keep_test", client=client)
+    assert store.upsert_chunks([_chunk("existing", 384)]) == 1
+
+    # Lote com dimensoes misturadas falha antes de tocar a colecao.
+    with pytest.raises(ValueError, match="inconsistentes"):
+        store.upsert_chunks([_chunk("a", 384), _chunk("b", 768)])
+    assert client.deleted_collections == []
+    assert store.count() == 1
+
+    # InvalidArgumentError nao relacionado a dimensao propaga sem reset.
+    error_to_raise = InvalidArgumentError("Expected metadata value to be str")
+    with pytest.raises(InvalidArgumentError, match="metadata"):
+        store.upsert_chunks([_chunk("bad_meta", 384)])
+    assert client.deleted_collections == []
+    assert store.count() == 1
+
+    # Erro generico de runtime tambem propaga sem reset.
+    error_to_raise = RuntimeError("disk full")
+    with pytest.raises(RuntimeError, match="disk full"):
+        store.upsert_chunks([_chunk("io_err", 384)])
+    assert client.deleted_collections == []
+    assert store.count() == 1

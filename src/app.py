@@ -145,7 +145,12 @@ def _collect_reindex_feedback(cfg, rag: SecDocsRAG, prefix_msg: str = "") -> lis
     try:
         with st.spinner("Reindexando documentos..."):
             stats = build_index(cfg)
-    except (DocumentValidationError, ImportError, OSError) as exc:
+    except Exception as exc:
+        if not (
+            isinstance(exc, (DocumentValidationError, ImportError, OSError, ValueError))
+            or type(exc).__module__ == "chromadb" or type(exc).__module__.startswith("chromadb.")
+        ):
+            raise
         write_reindex_event(cfg.audit_log_path, success=False, reason=type(exc).__name__)
         messages.append(("error", f"Não foi possível reindexar: {exc}"))
         return messages
