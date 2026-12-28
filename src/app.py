@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -36,9 +37,14 @@ st.markdown(
     [data-testid="stMetricValue"] {
         font-size: 1.4rem;
     }
+    [data-testid="stCaptionContainer"] {
+        opacity: 1 !important;
+        color: #52525b !important;
+    }
     .result-answer-header {
-        background: linear-gradient(90deg, rgba(29, 78, 216, 0.28), rgba(15, 23, 42, 0.2));
-        border-left: 4px solid #3b82f6;
+        background: linear-gradient(90deg, #dbeafe, #f8fafc);
+        color: #1e3a8a;
+        border-left: 4px solid #2563eb;
         border-radius: 6px;
         padding: 0.45rem 0.9rem;
         margin: 0.5rem 0 0.35rem 0;
@@ -46,7 +52,8 @@ st.markdown(
         font-size: 1.02rem;
     }
     .result-sources-header {
-        background: linear-gradient(90deg, rgba(16, 185, 129, 0.2), rgba(15, 23, 42, 0.15));
+        background: linear-gradient(90deg, #d1fae5, #f8fafc);
+        color: #065f46;
         border-left: 4px solid #10b981;
         border-radius: 6px;
         padding: 0.45rem 0.9rem;
@@ -56,9 +63,9 @@ st.markdown(
     }
     .trust-badge-official {
         display: inline-block;
-        background: rgba(16, 185, 129, 0.2);
-        color: #6ee7b7;
-        border: 1px solid rgba(16, 185, 129, 0.45);
+        background: #d1fae5;
+        color: #065f46;
+        border: 1px solid #6ee7b7;
         border-radius: 999px;
         padding: 0.1rem 0.55rem;
         font-size: 0.78rem;
@@ -67,18 +74,20 @@ st.markdown(
     }
     .trust-badge-upload {
         display: inline-block;
-        background: rgba(245, 158, 11, 0.2);
-        color: #fcd34d;
-        border: 1px solid rgba(245, 158, 11, 0.45);
+        background: #fef3c7;
+        color: #92400e;
+        border: 1px solid #fcd34d;
         border-radius: 999px;
         padding: 0.1rem 0.55rem;
         font-size: 0.78rem;
         font-weight: 600;
         margin-bottom: 0.25rem;
     }
-    [data-testid="stVerticalBlockBorderWrapper"] [data-testid="stText"] {
+    [data-testid="stVerticalBlockBorderWrapper"] [data-testid="stText"],
+    [data-testid="stVerticalBlockBorderWrapper"] [data-testid="stText"] pre {
         max-width: 78ch;
-        line-height: 1.6;
+        white-space: pre-wrap;
+        line-height: 1.65;
     }
     </style>
     """,
@@ -120,6 +129,15 @@ def _format_refusal_reason(reason: str | None) -> str:
     return mapping.get(reason or "", reason or "Fora do escopo")
 
 
+def _format_plain_answer(text: str) -> str:
+    cleaned = strip_bold_markdown(text)
+    return re.sub(r"(?m)^[ \t]*[-*][ \t]+", "• ", cleaned)
+
+
+def _format_section_label(section: str) -> str:
+    return re.sub(r"^Pagina\b", "Página", section)
+
+
 def _render_citation_card(idx: int, c, *, expanded: bool = False) -> None:
     badge_class = "trust-badge-official" if c.trust_level == "official" else "trust-badge-upload"
     badge_label = "oficial" if c.trust_level == "official" else "upload"
@@ -130,7 +148,7 @@ def _render_citation_card(idx: int, c, *, expanded: bool = False) -> None:
             unsafe_allow_html=True,
         )
         # Texto puro: impede injecao de links/imagens Markdown via cabecalhos ## de .md.
-        meta_col.text(f"[{idx}] {c.source} · {c.section}")
+        meta_col.text(f"[{idx}] {c.source} · {_format_section_label(c.section)}")
         score_col.caption(
             f"Relevância: **{c.score:.2f}**",
             help="Pontuação combinada da busca híbrida (BM25 + vetores).",
@@ -203,7 +221,7 @@ with st.sidebar:
     st.write(f"**Embeddings:** `{cfg.embedding_provider}`")
     st.write(f"**Backend vetorial:** `{cfg.vector_backend}`")
     st.write(f"**Reranker:** `{cfg.reranker_backend}`")
-    st.write(f"**Limiar mínimo:** `{cfg.min_confidence_score}`")
+    st.write(f"**Limiar mínimo:** `{cfg.min_confidence_score:.2f}`")
 
     pending_feedback = st.session_state.pop("sidebar_feedback", None)
     if pending_feedback:
@@ -335,13 +353,18 @@ def _render_pipeline_trace(res) -> None:
 
         if res.citations:
             has_reranker = any(c.reranker_score is not None for c in res.citations)
+            st.caption(
+                "Escalas: BM25 (lexical, sem teto) · Vetorial (0–1) · "
+                + ("Reranker (logit: maior = mais relevante, define a ordem) · " if has_reranker else "")
+                + "Score (0–1)."
+            )
             rows = []
             for idx, c in enumerate(res.citations, start=1):
                 row = {
                     "#": idx,
                     "Fonte": c.source,
-                    "Seção": c.section,
-                    "Origem": "upload" if c.trust_level == "user_upload" else "oficial",
+                    "Seção": _format_section_label(c.section),
+                    "Origem": "oficial" if c.trust_level == "official" else "upload",
                     "BM25": round(float(c.bm25_score), 2),
                     "Vetorial": round(float(c.vector_score), 2),
                 }
@@ -353,7 +376,15 @@ def _render_pipeline_trace(res) -> None:
                     )
                 row["Score"] = round(float(c.score), 2)
                 rows.append(row)
-            st.dataframe(rows, use_container_width=True, hide_index=True)
+            col_cfg = {
+                "#": st.column_config.NumberColumn("#", width="small", format="%d"),
+                "BM25": st.column_config.NumberColumn("BM25", format="%.2f"),
+                "Vetorial": st.column_config.NumberColumn("Vetorial", format="%.2f"),
+                "Score": st.column_config.NumberColumn("Score", format="%.2f"),
+            }
+            if has_reranker:
+                col_cfg["Reranker"] = st.column_config.NumberColumn("Reranker", format="%.2f")
+            st.dataframe(rows, use_container_width=True, hide_index=True, column_config=col_cfg)
 
 
 def _queue_example_question(prompt_text: str) -> None:
@@ -405,16 +436,17 @@ else:
     col2.metric("Latência", _format_latency(res.latency_ms))
     col3.metric("Provedor", _format_provider(res.provider_used))
 
-    _render_pipeline_trace(res)
-
     if res.refused:
         reason_label = _format_refusal_reason(res.refusal_reason)
         st.warning(f"**Recusa segura ({reason_label}):** {res.answer}")
+        _render_pipeline_trace(res)
     else:
         st.markdown("<div class='result-answer-header'>Resposta</div>", unsafe_allow_html=True)
         with st.container(border=True):
             # Texto puro: evita renderizar HTML, links ou imagens Markdown vindos de documentos.
-            st.text(strip_bold_markdown(res.answer))
+            st.text(_format_plain_answer(res.answer))
+
+        _render_pipeline_trace(res)
 
         strong_citations = [c for c in res.citations if c.score >= cfg.min_confidence_score]
         low_citations = [c for c in res.citations if c.score < cfg.min_confidence_score]

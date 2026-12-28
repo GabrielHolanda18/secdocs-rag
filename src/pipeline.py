@@ -110,22 +110,33 @@ class SecDocsRAG:
         top = chunks[0] if chunks else None
         top_score = top.score if top else 0.0
         reranker_active = self.retriever._reranker is not None
-        rerank_label = (
-            f" + reranker ({self.settings.reranker_backend})"
-            if reranker_active
-            else ""
+        actual_embed = (self.retriever.index or {}).get(
+            "embedding_provider", self.settings.embedding_provider
         )
+        rerank_name = (
+            self.settings.reranker_backend
+            if self.settings.reranker_backend != "none"
+            else "custom"
+        )
+        if reranker_active and top is not None and top.reranker_score is not None:
+            search_summary = (
+                f"{len(chunks)} trecho(s) via BM25 + {self.settings.vector_backend}"
+                f" ({actual_embed}), reordenados pelo reranker ({rerank_name}); "
+                f"topo: score={top_score:.2f}, logit={top.reranker_score:.2f}."
+            )
+        else:
+            rerank_suffix = f" + reranker ({rerank_name})" if reranker_active else ""
+            search_summary = (
+                f"{len(chunks)} trecho(s) via BM25 + {self.settings.vector_backend}"
+                f" ({actual_embed}){rerank_suffix}; score do topo={top_score:.2f}."
+            )
         trace.append(
             {
                 "step": "busca_hibrida",
                 "label": "Busca híbrida + reranking",
                 "status": "ok" if chunks else "refused",
                 "duration_ms": search_ms,
-                "detail": (
-                    f"{len(chunks)} trecho(s) via BM25 + {self.settings.vector_backend}"
-                    f" ({self.settings.embedding_provider}){rerank_label}; "
-                    f"melhor score={top_score:.2f}."
-                ),
+                "detail": search_summary,
             }
         )
 
@@ -195,6 +206,11 @@ class SecDocsRAG:
         gate_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         bm25_txt = f"{gate_bm25:.2f}" if gate_bm25 is not None else "n/a"
         vec_txt = f"{gate_vector:.2f}" if gate_vector is not None else "n/a"
+        gate_scope = (
+            f" (máximos entre os {len(chunks)} candidatos reordenados)"
+            if (top is not None and top.reranker_score is not None and len(chunks) > 1)
+            else ""
+        )
         if not evidence_check.allowed:
             trace.append(
                 {
@@ -203,7 +219,7 @@ class SecDocsRAG:
                     "status": "refused",
                     "duration_ms": gate_ms,
                     "detail": (
-                        f"Recusado ({evidence_check.rule}): score={gate_score:.2f} "
+                        f"Recusado ({evidence_check.rule}){gate_scope}: score={gate_score:.2f} "
                         f"(min {self.settings.min_confidence_score:.2f}), "
                         f"BM25={bm25_txt} (min {self.settings.min_bm25_score:.2f}), "
                         f"vetorial={vec_txt} (min {self.settings.min_vector_score:.2f})."
@@ -239,7 +255,7 @@ class SecDocsRAG:
                 "status": "ok",
                 "duration_ms": gate_ms,
                 "detail": (
-                    f"Aprovado: score={gate_score:.2f} (≥ {self.settings.min_confidence_score:.2f}), "
+                    f"Aprovado{gate_scope}: score={gate_score:.2f} (≥ {self.settings.min_confidence_score:.2f}), "
                     f"BM25={bm25_txt}, vetorial={vec_txt}."
                 ),
             }
